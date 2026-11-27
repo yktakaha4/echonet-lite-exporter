@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,7 +31,8 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	c := config{
 		Collection: collectionOptions{
 			Properties: propertySelection{
-				Include: append([]byte(nil), defaultInclude...),
+				AutoDetect: true,
+				Fallback:   append([]byte(nil), defaultFallbackProperties...),
 			},
 			IdentitySources: append([]identitySource(nil), defaultIdentitySources...),
 		},
@@ -47,11 +49,27 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	f.StringVar(&c.Bind, "bind", "0.0.0.0", "UDP bind IPv4 address")
 	f.StringVar(&c.Interface, "interface", "", "LAN interface name or local IPv4 address")
 	f.IntVar(&c.UDPPort, "udp-port", 3610, "UDP listening port")
-	f.BoolVar(&c.Collection.Properties.Detect, "detect", true, "detect properties from Get map (independent of appliance discovery)")
-	f.Func("include", "hex EPCs added to detection; default 80,84,85,88,A0,B0,B3,BB,BE; empty disables includes", func(s string) error {
-		v, err := parseEPCs(s)
+	f.Func("properties", "auto (default), or comma-separated hex EPCs to read explicitly", func(value string) error {
+		if strings.EqualFold(strings.TrimSpace(value), "auto") {
+			c.Collection.Properties.AutoDetect = true
+			c.Collection.Properties.Explicit = nil
+			return nil
+		}
+		properties, err := parseEPCs(value)
+		if err != nil {
+			return err
+		}
+		if len(properties) == 0 {
+			return errors.New("properties must be auto or a nonempty list of hexadecimal EPCs")
+		}
+		c.Collection.Properties.AutoDetect = false
+		c.Collection.Properties.Explicit = properties
+		return nil
+	})
+	f.Func("fallback-properties", "hex EPCs used only when automatic property detection fails; default 80,88,8F,A0,B0,B3,BB; empty disables fallback", func(value string) error {
+		properties, err := parseEPCs(value)
 		if err == nil {
-			c.Collection.Properties.Include = v
+			c.Collection.Properties.Fallback = properties
 		}
 		return err
 	})
@@ -72,7 +90,7 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 
 	f.DurationVar(&c.Interval, "interval", time.Minute, "collection interval")
 	f.DurationVar(&c.DiscoveryInterval, "discovery-interval", 5*time.Minute, "appliance discovery interval")
-	f.DurationVar(&c.Timeout, "timeout", time.Second, "per-request response timeout")
+	f.DurationVar(&c.Timeout, "timeout", 20*time.Second, "per-request response timeout")
 	f.DurationVar(&c.RequestDelay, "request-delay", 100*time.Millisecond, "minimum delay between requests")
 	f.StringVar(&c.Listen, "listen", "127.0.0.1", "HTTP bind address")
 	f.IntVar(&c.Port, "port", 9806, "HTTP listening port")
@@ -81,7 +99,7 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 		return c, err
 	}
 	if f.NArg() != 0 {
-		return c, errors.New("unexpected positional arguments; use --detect=false for boolean options")
+		return c, errors.New("unexpected positional arguments")
 	}
 	if c.Interval <= 0 || c.DiscoveryInterval <= 0 || c.Timeout <= 0 || c.RequestDelay < 0 {
 		return c, errors.New("intervals and timeout must be positive; request-delay must be nonnegative")

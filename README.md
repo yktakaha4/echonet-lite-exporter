@@ -38,65 +38,63 @@ classes are not currently supported.
 
 ## Property selection
 
-`--detect=true` is the default. It reads the Get property map (`0x9F`) and
-selects all advertised EPCs. `--include` defaults to the major properties below.
-The effective selection is:
+`--properties=auto` is the default. It reads the Get property map (`0x9F`)
+and collects only the advertised properties. On a missing, empty, or malformed
+map, it uses `--fallback-properties` instead. Detected and fallback properties
+are never combined. List and bitmap property maps follow the superclass
+property-map definitions in [Appendix Release R rev.4][object-spec].
 
-```text
-(detected properties ∪ include) − exclude
+```sh
+# Automatic property detection (default).
+./echonet-lite-exporter --properties=auto
+# Read exactly these properties without querying the property map.
+./echonet-lite-exporter --properties=0x80,0xB3,0xBB
+# Override the fallback used only when automatic detection fails.
+./echonet-lite-exporter --fallback-properties=0x80,0xBB
+# Disable fallback, or exclude properties from either selection mode.
+./echonet-lite-exporter --fallback-properties=''
+./echonet-lite-exporter --exclude=0x83,0x8D
 ```
 
-| EPC | Default include property |
+`--exclude` always wins. EPC lists are hexadecimal, case-insensitive, with
+optional `0x` prefixes. An explicit `--properties` list must be nonempty.
+`--fallback-properties` has no effect when an explicit list is used.
+
+The default fallback contains seven monitoring properties whose Get support is
+mandatory in [home air conditioner AIF v1.10, section 2.3, tables 2-3 and 2-4][ac-aif]:
+
+| EPC | Default fallback property |
 | --- | --- |
 | `0x80` | Operation state |
-| `0x84` | Instantaneous power |
-| `0x85` | Cumulative energy |
 | `0x88` | Fault state |
+| `0x8F` | Power saving setting |
 | `0xA0` | Fan speed setting |
 | `0xB0` | Operation mode |
 | `0xB3` | Target temperature |
 | `0xBB` | Room temperature |
-| `0xBE` | Outdoor temperature |
 
-If the map times out, returns a negative response, is empty, or cannot be decoded,
-the detected set is empty; included properties are still queried. The exporter
-does not brute-force all EPCs. List and bitmap maps are both supported.
+Instantaneous power (`0x84`), cumulative energy (`0x85`), and outdoor air
+temperature (`0xBE`) are optional in the [object definitions][object-spec], so
+they are not fallback defaults. Auto mode collects them when advertised, and
+explicit lists can request them. An implemented property can still return an
+unavailable measurement; outdoor air temperature is not an internal component
+temperature of the outdoor unit.
 
-```sh
-# Detect all advertised properties, add the default major properties, omit identifiers.
-./echonet-lite-exporter --exclude 0x83,0x8D
-# Collect exactly room temperature: no property-map request.
-./echonet-lite-exporter --detect=false --include 0xBB
-# Collect only advertised properties, with no extra includes.
-./echonet-lite-exporter --include ''
-# Keep detection, but replace the default includes with a custom additional set.
-./echonet-lite-exporter --include 0xBB,0xBE --exclude 0xBE
-```
+Appliance discovery and property detection are independent: `--target` disables
+appliance discovery but leaves `--properties=auto` in effect. Identity metadata
+is queried independently of value filters. Responses, including failures, are
+reused within each device collection, so a property is read at most once per
+cycle. Get (`0x62`) requests are defined by [ECHONET Lite Part 2][el-spec]; this
+exporter does not send setting changes.
 
-An explicit `--include` replaces the default include set, not detected properties.
-`--exclude` always wins. Values are hexadecimal, case-insensitive, with optional
-`0x` prefixes; `--include ''` sets the include set to empty. To collect only an
-explicit include list, use `--detect=false` as well.
-
-`--detect` controls **property detection**, independently of appliance discovery.
-Using `--target` disables appliance discovery but leaves property detection on.
-The initial `0x9F` metadata request is outside the property filter when detection
-is enabled; `--detect=false` disables that metadata request entirely. `--exclude`
-also applies to explicitly included/default major properties.
-
-Identity metadata is queried independently of property detection and value filters. Those responses, including failures, are reused when the same properties
-are selected for value collection; a property is read at most once per device
-per cycle.
-
-Queries use only Get (`0x62`); the exporter never changes appliance settings.
-Individual timeouts, negative responses, and socket errors do not stop the other
-properties. `--timeout` defaults to `1s` and `--request-delay` to `100ms`. Duration flags
-accept Go duration strings such as `500ms`, `2s`, and `1m`.
-Collection is serial to avoid flooding appliances. The interval defaults to 60
-seconds; when a collection takes longer, the next cycle starts after completion,
-without overlapping. An unavailable device can still take roughly ten seconds per fallback
-collection with default timeouts. Narrow `--include` or adjust `--timeout`
-when necessary.
+`--timeout` defaults to `20s`, following the response-wait timer of at least
+20 seconds in [AIF v1.10, section 2.4.2, table 2-5][ac-aif]. A unicast response ends the
+wait early. Discovery waits for multiple responders and uses two full timeout
+windows (40 seconds with the default). `--request-delay` defaults to `100ms`. Duration flags accept Go
+strings such as `500ms`, `20s`, and `1m`. Collection is serial and runs every
+60 seconds; if requests take longer, the next cycle waits for completion rather
+than overlapping. An unreachable target can therefore extend a cycle beyond
+its configured interval.
 
 ## Output
 
@@ -110,7 +108,7 @@ All selected EPCs are read. For identified devices, each attempted property has
 an `echonet_property_read_success{device,eoj,epc}` metric. This indicates a nonempty
 successful response, not whether its value is a valid physical measurement.
 Decoded measurements currently cover operation, fault, mode, target/room/outdoor
-temperature, instantaneous power, and cumulative energy. Unknown encodings are
+temperature, fan speed setting, power saving, instantaneous power, and cumulative energy. Unknown encodings are
 available as raw bytes in JSON; they are not guessed into numeric measurements.
 Reserved, out-of-range, and invalid-length values are omitted from decoded
 metrics. Cumulative energy is exposed in joules as a gauge because devices may
@@ -213,7 +211,50 @@ go test -race ./...
 go vet ./...
 ```
 
-CI runs tests on Linux, macOS, and Windows and builds the container. These checks use
-simulated protocol responses; real LAN compatibility depends on the appliance
-and network. Protocol references: [ECHONET Lite specification](https://echonet.jp/spec_v114_lite/)
-and [device object definitions](https://echonet.jp/spec_object_r/).
+CI runs tests on Linux, macOS, and Windows and builds the container. These checks
+use simulated protocol responses; real LAN compatibility depends on the appliance
+and network.
+
+## Protocol scope
+
+This exporter implements IPv4 UDP polling, not a complete HEMS controller or
+an ECHONET Lite / AIF certified implementation. The supported exchanges are:
+
+- Discover general nodes by sending Get for the node profile `0EF001` instance
+  list (`0xD6`) to `224.0.23.0:3610` (Part 2, sections 1.2 and 6.11.1).
+  Select home air conditioner objects `0130`, instances `01` through `7F`
+  (Part 2, section 3.2.4; Appendix, section 3.2.1).
+- Send Format 1 Get requests from controller object `05FF01`; match replies by
+  transaction ID, destination object, requested property, and source object.
+  Unicast reads also match the source IP. The UDP source port is not fixed by
+  the specification and is not used to reject replies (Part 2, sections 1.2
+  and 3.2).
+- Handle Get responses (`0x72`) and unavailable responses (`0x52`); read the Get
+  property map (`0x9F`) before automatic property selection.
+
+The exporter does not yet expose its own node profile or controller properties,
+answer incoming Get requests, announce its instance list at startup/address
+changes (`0xD5`), or process unsolicited notifications / acknowledge INFC.
+These are gaps relative to a complete ECHONET Lite node, separate from the
+choice to omit appliance setting changes. See Part 2, sections 4.2, 4.3.1,
+and 6.11.1, and AIF section 2.1. It also omits IPv6 and TCP. Interoperability
+checks here cover polling and discovery, not full protocol conformance.
+
+## Specification references
+
+- [ECHONET Lite v1.14, Part 2][el-spec]: Get requests, UDP port `3610`, and IPv4
+  multicast address `224.0.23.0`.
+- [Appendix Release R rev.4][object-spec]: the superclass identification number
+  (`0x83`), manufacturer/product/serial properties, property maps, and section
+  3.2.1 home air conditioner properties. The stable-identity policy accepts the
+  manufacturer-assigned `0xFE` identifier form; it does not assume random-number
+  identifiers survive restarts. Serial numbers are scoped by manufacturer and
+  product as an exporter policy.
+- [Home air conditioner / HEMS controller AIF v1.10][ac-aif]: section 2.3,
+  tables 2-3/2-4 guide the fallback defaults; section 2.4.2, table 2-5 guides the
+  default response timeout. Neither required Get support nor a readable property
+  map guarantees a currently available physical measurement.
+
+[el-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/ECHONET_lite_V1_14_jp/ECHONET-Lite_Ver.1.14%2802%29.pdf
+[object-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/Release/Release_R/Appendix_Release_R_r4.pdf
+[ac-aif]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/AIF/ac/ac_aif_ver1.10.pdf

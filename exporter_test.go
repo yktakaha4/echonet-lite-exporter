@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -50,37 +51,45 @@ func TestPropertyMaps(t *testing.T) {
 }
 func TestSelection(t *testing.T) {
 	cases := []struct {
-		mapped, include, exclude []byte
-		detect                   bool
-		want                     []byte
+		name      string
+		selection propertySelection
+		detected  []byte
+		want      []byte
 	}{
-		{[]byte{0x80}, []byte{0xBB, 0xBE}, []byte{0xBE}, true, []byte{0x80, 0xBB}},
-		{[]byte{0xF6}, defaultInclude, nil, true, append(append([]byte{}, defaultInclude...), 0xF6)},
-		{nil, defaultInclude, nil, true, defaultInclude},
-		{[]byte{0xF6}, []byte{0xBB}, nil, false, []byte{0xBB}},
-		{nil, []byte{0xBB}, []byte{0xBB}, true, []byte{}},
+		{name: "map only", selection: propertySelection{AutoDetect: true, Fallback: defaultFallbackProperties}, detected: []byte{0x80, 0xBB}, want: []byte{0x80, 0xBB}},
+		{name: "map excludes", selection: propertySelection{AutoDetect: true, Fallback: defaultFallbackProperties, Exclude: []byte{0x80}}, detected: []byte{0x80, 0xBB}, want: []byte{0xBB}},
+		{name: "fallback only on failure", selection: propertySelection{AutoDetect: true, Fallback: defaultFallbackProperties}, want: defaultFallbackProperties},
+		{name: "explicit ignores map", selection: propertySelection{Explicit: []byte{0xBB, 0xBE}, Exclude: []byte{0xBE}}, detected: []byte{0xF6}, want: []byte{0xBB}},
+		{name: "fallback disabled", selection: propertySelection{AutoDetect: true}, want: []byte{}},
+		{name: "exclude from fallback", selection: propertySelection{AutoDetect: true, Fallback: []byte{0xBB}, Exclude: []byte{0xBB}}, want: []byte{}},
 	}
 	for _, tt := range cases {
-		got := (propertySelection{Detect: tt.detect, Include: tt.include, Exclude: tt.exclude}).Resolve(tt.mapped)
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("got %x want %x", got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.selection.Resolve(tt.detected)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %x want %x", got, tt.want)
+			}
+		})
 	}
 }
 func TestConfig(t *testing.T) {
-	c, err := parseConfig(nil, io.Discard)
-	if err != nil || !c.Collection.Properties.Detect || !reflect.DeepEqual(c.Collection.Properties.Include, defaultInclude) {
-		t.Fatal(c, err)
+	cfg, err := parseConfig(nil, io.Discard)
+	if err != nil || !cfg.Collection.Properties.AutoDetect || !reflect.DeepEqual(cfg.Collection.Properties.Fallback, defaultFallbackProperties) || cfg.Timeout != 20*time.Second {
+		t.Fatal(cfg, err)
 	}
-	c, err = parseConfig([]string{"--detect=false", "--include", "0xBB,be,BB", "--exclude", "0xbe", "--timeout", "500ms", "--target", "192.0.2.1", "--target", "192.0.2.1"}, io.Discard)
-	if err != nil || c.Collection.Properties.Detect || len(c.Targets) != 1 || c.Timeout != 500*time.Millisecond || !reflect.DeepEqual(c.Collection.Properties.Include, []byte{0xBB, 0xBE}) {
-		t.Fatal(c, err)
+	cfg, err = parseConfig([]string{"--properties=0xBB,be,BB", "--exclude=0xbe", "--timeout=500ms", "--target=192.0.2.1", "--target=192.0.2.1"}, io.Discard)
+	if err != nil || cfg.Collection.Properties.AutoDetect || len(cfg.Targets) != 1 || cfg.Timeout != 500*time.Millisecond || !reflect.DeepEqual(cfg.Collection.Properties.Explicit, []byte{0xBB, 0xBE}) {
+		t.Fatal(cfg, err)
 	}
-	c, err = parseConfig([]string{"--include", ""}, io.Discard)
-	if err != nil || len(c.Collection.Properties.Include) != 0 {
-		t.Fatal(c, err)
+	cfg, err = parseConfig([]string{"--fallback-properties="}, io.Discard)
+	if err != nil || len(cfg.Collection.Properties.Fallback) != 0 {
+		t.Fatal(cfg, err)
 	}
-	for _, args := range [][]string{{"--include", "garbage"}, {"--include", "0x79"}, {"--include", "0x100"}, {"--include", "80,"}, {"--timeout", "0s"}, {"--interval", "-1s"}, {"--port", "65536"}, {"--detect", "false"}, {"--target", "192.0.2.1/000001"}, {"--target", "::1"}} {
+	cfg, err = parseConfig([]string{"--fallback-properties=0x80", "--exclude=0xBB", "--properties=0xBE", "--properties=auto"}, io.Discard)
+	if err != nil || !cfg.Collection.Properties.AutoDetect || len(cfg.Collection.Properties.Explicit) != 0 || !reflect.DeepEqual(cfg.Collection.Properties.Fallback, []byte{0x80}) || !reflect.DeepEqual(cfg.Collection.Properties.Exclude, []byte{0xBB}) {
+		t.Fatal(cfg, err)
+	}
+	for _, args := range [][]string{{"--properties="}, {"--properties=garbage"}, {"--properties=0x79"}, {"--properties=0x100"}, {"--properties=80,"}, {"--fallback-properties=garbage"}, {"--timeout=0s"}, {"--interval=-1s"}, {"--port=65536"}, {"--detect=false"}, {"--include=0x80"}, {"--target=192.0.2.1/000001"}, {"--target=::1"}} {
 		if _, err := parseConfig(args, io.Discard); err == nil {
 			t.Errorf("accepted bad options %v", args)
 		}
@@ -127,33 +136,33 @@ func TestCollectionFallback(t *testing.T) {
 			if epc == 0x9F {
 				return []propertyResponse{{ServiceCode: 0x72, Data: bad}}, nil
 			}
-			if epc == 0x84 {
+			if epc == propertyRoomTemperature {
 				return nil, nil
 			}
 			return []propertyResponse{{ServiceCode: 0x72, Data: []byte{0x31}}}, nil
 		}}
-		result := collectDevice(context.Background(), f, d, collectionOptions{Properties: propertySelection{Detect: true, Include: defaultInclude, Exclude: []byte{0x85}}, IdentitySources: defaultIdentitySources})
-		if result.MapAvailable || len(result.Properties) != 8 || result.Properties["84"].Status != "timeout" || result.Properties["BE"].Status != "ok" {
+		result := collectDevice(context.Background(), f, d, collectionOptions{Properties: propertySelection{AutoDetect: true, Fallback: defaultFallbackProperties, Exclude: []byte{propertyOperationMode}}, IdentitySources: defaultIdentitySources})
+		if result.MapAvailable || len(result.Properties) != 6 || result.Properties["BB"].Status != "timeout" || result.Properties["B3"].Status != "ok" {
 			t.Fatal(result)
 		}
 		if _, ok := result.Properties["FF"]; ok {
 			t.Fatal("unexpected brute force scan")
 		}
-		if _, ok := result.Properties["85"]; ok {
+		if _, ok := result.Properties["B0"]; ok {
 			t.Fatal("exclude not applied")
 		}
 	}
 }
-func TestDetectionDisabled(t *testing.T) {
+func TestExplicitPropertiesSkipPropertyMap(t *testing.T) {
 	f := &fakePropertyReader{answer: func(epc byte) ([]propertyResponse, error) {
 		return []propertyResponse{{ServiceCode: 0x72, Data: []byte{21}}}, nil
 	}}
-	result := collectDevice(context.Background(), f, deviceEndpoint{}, collectionOptions{Properties: propertySelection{Include: []byte{0xBB, 0xBE}, Exclude: []byte{0xBE}}, IdentitySources: defaultIdentitySources})
+	result := collectDevice(context.Background(), f, deviceEndpoint{}, collectionOptions{Properties: propertySelection{Explicit: []byte{0xBB, 0xBE}, Exclude: []byte{0xBE}}, IdentitySources: defaultIdentitySources})
 	if !reflect.DeepEqual(f.calls, []byte{propertyIdentifier, propertySerialNumber, propertyRoomTemperature}) || len(result.Properties) != 1 {
 		t.Fatal(f.calls, result)
 	}
 }
-func TestDetectedUnionAndPropertyFailures(t *testing.T) {
+func TestDetectedPropertiesDoNotAddFallbackProperties(t *testing.T) {
 	f := &fakePropertyReader{answer: func(epc byte) ([]propertyResponse, error) {
 		switch epc {
 		case 0x9F:
@@ -166,8 +175,8 @@ func TestDetectedUnionAndPropertyFailures(t *testing.T) {
 			return []propertyResponse{{ServiceCode: 0x72, Data: []byte{21}}}, nil
 		}
 	}}
-	result := collectDevice(context.Background(), f, deviceEndpoint{}, collectionOptions{Properties: propertySelection{Detect: true, Include: []byte{0xBB}}, IdentitySources: defaultIdentitySources})
-	if !result.MapAvailable || len(result.Properties) != 4 || result.Properties["84"].Status != "error" || result.Properties["F6"].Status != "unavailable" || result.Properties["BB"].Status != "ok" {
+	result := collectDevice(context.Background(), f, deviceEndpoint{}, collectionOptions{Properties: propertySelection{AutoDetect: true, Fallback: []byte{0xBB}}, IdentitySources: defaultIdentitySources})
+	if !result.MapAvailable || len(result.Properties) != 3 || result.Properties["84"].Status != "error" || result.Properties["F6"].Status != "unavailable" || result.Properties["80"].Status != "ok" {
 		t.Fatal(result)
 	}
 }
@@ -219,6 +228,12 @@ func TestUDPRequestsAndResponseFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
+	// The specification fixes the destination port, not the response source port.
+	replies, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replies.Close()
 	c, err := newClient(clientOptions{BindAddress: "127.0.0.1", ResponseTimeout: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +253,7 @@ func TestUDPRequestsAndResponseFiltering(t *testing.T) {
 			return
 		}
 		for _, raw := range [][]byte{[]byte("invalid"), fromHex("1081000201300105ff017201bb0115"), fromHex("1081000101300105ff017201bb0115")} {
-			if _, err := server.WriteToUDP(raw, peer); err != nil {
+			if _, err := replies.WriteToUDP(raw, peer); err != nil {
 				done <- err
 				return
 			}
@@ -375,9 +390,70 @@ func TestIdentityPropertiesAreReadOnce(t *testing.T) {
 		return []propertyResponse{{ServiceCode: serviceGetResponse, Data: fromHex("fe0000010102030405060708090a0b0c0d")}}, nil
 	}}
 	result := collectDevice(context.Background(), reader, deviceEndpoint{}, collectionOptions{
-		Properties: propertySelection{Include: []byte{propertyIdentifier}}, IdentitySources: defaultIdentitySources,
+		Properties: propertySelection{Explicit: []byte{propertyIdentifier}}, IdentitySources: defaultIdentitySources,
 	})
 	if !reflect.DeepEqual(reader.calls, []byte{propertyIdentifier}) || result.Identity.ID != "fe0000010102030405060708090a0b0c0d" || result.Properties["83"].Status != "ok" {
 		t.Fatal(reader.calls, result)
+	}
+}
+
+func TestAutoModeCollectsOnlyAdvertisedProperties(t *testing.T) {
+	source := &fakePropertyReader{answer: func(code byte) ([]propertyResponse, error) {
+		if code == propertyGetMap {
+			return []propertyResponse{{ServiceCode: serviceGetResponse, Data: []byte{2, propertyRoomTemperature, propertyOutdoorTemperature}}}, nil
+		}
+		return []propertyResponse{{ServiceCode: serviceGetResponse, Data: []byte{21}}}, nil
+	}}
+	result := collectDevice(context.Background(), source, deviceEndpoint{IPAddress: "192.0.2.1"}, collectionOptions{
+		Properties:      propertySelection{AutoDetect: true, Fallback: defaultFallbackProperties},
+		IdentitySources: []identitySource{identityIPAddress},
+	})
+	if len(result.Properties) != 2 || !reflect.DeepEqual(source.calls, []byte{propertyGetMap, propertyRoomTemperature, propertyOutdoorTemperature}) {
+		t.Fatal("fallback properties were added despite an available map", source.calls)
+	}
+}
+
+func TestFallbackDefaultsFollowRequiredMonitoringProperties(t *testing.T) {
+	cfg, err := parseConfig(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []byte{0x80, 0x88, 0x8F, 0xA0, 0xB0, 0xB3, 0xBB}
+	if !reflect.DeepEqual(cfg.Collection.Properties.Fallback, expected) {
+		t.Fatal(cfg.Collection.Properties.Fallback)
+	}
+	for _, test := range []struct {
+		code, raw string
+		name      string
+		value     float64
+	}{
+		{code: "8F", raw: "41", name: "power_saving", value: 1},
+		{code: "8F", raw: "42", name: "power_saving", value: 0},
+		{code: "A0", raw: "31", name: "fan_speed_setting", value: 49},
+		{code: "A0", raw: "41", name: "fan_speed_setting", value: 65},
+	} {
+		got, ok := decodeMeasurement(test.code, fromHex(test.raw))
+		if !ok || got.name != test.name || got.value != test.value {
+			t.Fatal(got, ok)
+		}
+	}
+	for _, test := range []struct{ code, raw string }{{"8F", "00"}, {"A0", "42"}, {"A0", ""}} {
+		if _, ok := decodeMeasurement(test.code, fromHex(test.raw)); ok {
+			t.Fatal("invalid fallback reading was exported", test)
+		}
+	}
+}
+
+func TestAirConditionerInstanceRange(t *testing.T) {
+	for _, instance := range []byte{0, 1, 0x7F, 0x80, 0xFF} {
+		object := objectCode{ClassGroup: 1, Class: 0x30, Instance: instance}
+		want := instance >= 1 && instance <= 0x7F
+		if object.IsAirConditioner() != want {
+			t.Fatalf("instance %02X: wanted valid=%v", instance, want)
+		}
+		_, err := parseTarget(fmt.Sprintf("192.0.2.10/0130%02X", instance))
+		if (err == nil) != want {
+			t.Fatalf("target instance %02X: %v", instance, err)
+		}
 	}
 }

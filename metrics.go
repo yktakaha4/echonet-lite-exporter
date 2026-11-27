@@ -29,6 +29,16 @@ func decodeMeasurement(code string, raw []byte) (measurement, bool) {
 				return m, false
 			}
 			m = measurement{"fault", "Fault state (1 fault, 0 no fault).", float64(0x42 - b)}
+		case "8F":
+			if b != 0x41 && b != 0x42 {
+				return m, false
+			}
+			m = measurement{"power_saving", "Power saving setting (1 enabled, 0 disabled).", float64(0x42 - b)}
+		case "A0":
+			if (b < 0x31 || b > 0x38) && b != 0x41 {
+				return m, false
+			}
+			m = measurement{"fan_speed_setting", "ECHONET Lite fan speed setting code (49..56 manual levels, 65 automatic).", float64(b)}
 		case "B0":
 			if b < 0x40 || b > 0x45 {
 				return m, false

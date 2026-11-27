@@ -67,7 +67,7 @@ func TestMapFailureHasDetailsAndDoesNotDiscardOtherValues(t *testing.T) {
 		}
 	}}
 	result := collectDevice(context.Background(), source, endpoint, collectionOptions{
-		Properties:      propertySelection{Detect: true, Include: []byte{propertyRoomTemperature, propertyOutdoorTemperature}},
+		Properties:      propertySelection{AutoDetect: true, Fallback: []byte{propertyRoomTemperature, propertyOutdoorTemperature}},
 		IdentitySources: []identitySource{identityIPAddress},
 	})
 	if result.MapAvailable || !strings.Contains(result.PropertyMapError, "decode property map address=192.0.2.1 object=013001 epc=0x9F") {
@@ -129,7 +129,7 @@ func TestSuccessfulFallbackDoesNotRequirePropertyMap(t *testing.T) {
 		return []propertyResponse{{ServiceCode: serviceGetResponse, Data: []byte{21}}}, nil
 	}}
 	result := collectDevice(context.Background(), source, deviceEndpoint{IPAddress: "192.0.2.1"}, collectionOptions{
-		Properties:      propertySelection{Detect: true, Include: []byte{propertyRoomTemperature}},
+		Properties:      propertySelection{AutoDetect: true, Fallback: []byte{propertyRoomTemperature}},
 		IdentitySources: []identitySource{identityIPAddress},
 	})
 	if !result.Successful() || result.PropertyMapError == "" || result.MapAvailable {
@@ -172,7 +172,7 @@ func TestDiscoveryFailureKeepsKnownDevicesAndRecovers(t *testing.T) {
 	snapshot := &state{}
 	source := &discoveryRecoveryClient{snapshot: snapshot, cancel: cancel}
 	cfg := config{Interval: time.Millisecond, DiscoveryInterval: time.Millisecond, Collection: collectionOptions{
-		Properties: propertySelection{Include: []byte{propertyRoomTemperature}}, IdentitySources: []identitySource{identityIPAddress},
+		Properties: propertySelection{Explicit: []byte{propertyRoomTemperature}}, IdentitySources: []identitySource{identityIPAddress},
 	}}
 	runWorker(ctx, source, cfg, snapshot)
 	if !reflect.DeepEqual(source.previousSuccess, []bool{true, false, true}) {

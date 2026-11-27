@@ -26,6 +26,7 @@ const (
 	propertyPower              byte = 0x84
 	propertyEnergy             byte = 0x85
 	propertyFaultStatus        byte = 0x88
+	propertyPowerSaving        byte = 0x8F
 	propertyGetMap             byte = 0x9F
 	propertyFanSpeed           byte = 0xA0
 	propertyOperationMode      byte = 0xB0
@@ -38,10 +39,13 @@ const (
 var controllerObject = objectCode{ClassGroup: 0x05, Class: 0xFF, Instance: 0x01}
 var nodeProfileObject = objectCode{ClassGroup: 0x0E, Class: 0xF0, Instance: 0x01}
 var multicast = net.IPv4(224, 0, 23, 0)
-var defaultInclude = []byte{
-	propertyOperationStatus, propertyPower, propertyEnergy, propertyFaultStatus,
+
+// AIF Ver.1.10 tables 2-3 and 2-4 require Get support for these
+// monitoring properties. Optional power/energy/outdoor readings are detected.
+var defaultFallbackProperties = []byte{
+	propertyOperationStatus, propertyFaultStatus, propertyPowerSaving,
 	propertyFanSpeed, propertyOperationMode, propertyTargetTemperature,
-	propertyRoomTemperature, propertyOutdoorTemperature,
+	propertyRoomTemperature,
 }
 var errResponseTimeout = errors.New("property response timed out")
 var errPropertyUnavailable = errors.New("property unavailable")
@@ -57,7 +61,7 @@ func (object objectCode) Bytes() []byte {
 }
 
 func (object objectCode) IsAirConditioner() bool {
-	return object.ClassGroup == 0x01 && object.Class == 0x30 && object.Instance != 0
+	return object.ClassGroup == 0x01 && object.Class == 0x30 && object.Instance >= 1 && object.Instance <= 0x7F
 }
 
 type deviceEndpoint struct {
@@ -95,9 +99,10 @@ func (request getRequest) Bytes() []byte {
 }
 
 type propertySelection struct {
-	Detect  bool
-	Include []byte
-	Exclude []byte
+	AutoDetect bool
+	Explicit   []byte
+	Fallback   []byte
+	Exclude    []byte
 }
 
 func parseEPCs(s string) ([]byte, error) {
@@ -158,21 +163,23 @@ func decodePropertyMap(raw []byte) ([]byte, error) {
 	return props, nil
 }
 func (selection propertySelection) Resolve(detectedProperties []byte) []byte {
-	selected := map[byte]bool{}
-	if selection.Detect {
-		for _, epc := range detectedProperties {
-			selected[epc] = true
+	requested := selection.Explicit
+	if selection.AutoDetect {
+		requested = detectedProperties
+		if requested == nil {
+			requested = selection.Fallback
 		}
 	}
-	for _, epc := range selection.Include {
-		selected[epc] = true
+	selected := map[byte]bool{}
+	for _, propertyCode := range requested {
+		selected[propertyCode] = true
 	}
-	for _, epc := range selection.Exclude {
-		delete(selected, epc)
+	for _, propertyCode := range selection.Exclude {
+		delete(selected, propertyCode)
 	}
 	result := make([]byte, 0, len(selected))
-	for epc := range selected {
-		result = append(result, epc)
+	for propertyCode := range selected {
+		result = append(result, propertyCode)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i] < result[j] })
 	return result
@@ -368,11 +375,11 @@ func (c *client) exchange(ctx context.Context, query propertyQuery) ([]propertyR
 			continue
 		}
 		value, ok := f.Properties[query.PropertyCode]
-		if !ok || f.TransactionID != c.transactionID || f.DestinationObject != controllerObject || peer.Port != 3610 || (f.ServiceCode != serviceGetResponse && f.ServiceCode != serviceGetUnavailable) {
+		if !ok || f.TransactionID != c.transactionID || f.DestinationObject != controllerObject || (f.ServiceCode != serviceGetResponse && f.ServiceCode != serviceGetUnavailable) {
 			continue
 		}
 		if query.WaitForMultipleResponses {
-			if f.SourceObject.ClassGroup != nodeProfileObject.ClassGroup || f.SourceObject.Class != nodeProfileObject.Class {
+			if f.SourceObject != nodeProfileObject {
 				continue
 			}
 		} else if peer.IP.String() != query.Device.IPAddress || f.SourceObject != query.Device.Object {
@@ -583,14 +590,14 @@ func collectDevice(ctx context.Context, source propertyReader, target deviceEndp
 	selection := options.Properties
 	var detectedProperties []byte
 	var mapError error
-	if selection.Detect {
+	if selection.AutoDetect {
 		response, err := reader.Read(ctx, propertyGetMap)
 		mapError = err
 		if err == nil {
 			detectedProperties, mapError = decodePropertyMap(response.Data)
 			if mapError != nil {
 				mapError = fmt.Errorf("decode property map address=%s object=%X epc=0x%02X: %w", target.IPAddress, target.Object.Bytes(), propertyGetMap, mapError)
-				log.Printf("Property detection failed; using configured properties: %v", mapError)
+				log.Printf("Property detection failed; using fallback properties: %v", mapError)
 			}
 		}
 	}
