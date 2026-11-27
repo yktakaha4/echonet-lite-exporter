@@ -1,0 +1,151 @@
+# echonet-lite-exporter
+
+Read-only ECHONET Lite home air conditioner collector and Prometheus exporter.
+Runs as a single Python file with Python 3.11+ and no third-party dependencies.
+No Kubernetes, vendor cloud, MQTT, or home-specific configuration is required.
+
+## Run
+
+```sh
+python3 exporter.py
+```
+
+With no targets, discover air conditioners using the node instance list (EPC
+`0xD6`) over IPv4 multicast. Use `--interface LOCAL_IPV4` to select the local
+LAN interface on a multi-interface host. UDP port 3610 must be available;
+requests and responses must be able to reach the LAN. Each discovery pass sends
+two queries to tolerate lost UDP responses. Discovery is repeated
+every 300 seconds. Explicit targets disable discovery:
+
+```sh
+python3 exporter.py --target 192.0.2.10 --target 192.0.2.11/013001
+```
+
+These documentation addresses are placeholders. `--target` takes IPv4 and an
+optional home-air-conditioner EOJ (default `013001`). IPv6 and other appliance
+classes are not currently supported.
+
+## Property selection
+
+`--detect=true` is the default. It reads the Get property map (`0x9F`) and
+selects all advertised EPCs. `--include` defaults to the major properties below.
+The effective selection is:
+
+```text
+(detected properties ∪ include) − exclude
+```
+
+| EPC | Default include property |
+| --- | --- |
+| `0x80` | Operation state |
+| `0x84` | Instantaneous power |
+| `0x85` | Cumulative energy |
+| `0x88` | Fault state |
+| `0xA0` | Fan speed setting |
+| `0xB0` | Operation mode |
+| `0xB3` | Target temperature |
+| `0xBB` | Room temperature |
+| `0xBE` | Outdoor temperature |
+
+If the map times out, returns a negative response, is empty, or cannot be decoded,
+the detected set is empty; included properties are still queried. The exporter
+does not brute-force all EPCs. List and bitmap maps are both supported.
+
+```sh
+# Detect all advertised properties, add the default major properties, omit identifiers.
+python3 exporter.py --exclude 0x83,0x8D
+# Collect exactly room temperature: no property-map request.
+python3 exporter.py --detect=false --include 0xBB
+# Collect only advertised properties, with no extra includes.
+python3 exporter.py --include ''
+# Keep detection, but replace the default includes with a custom additional set.
+python3 exporter.py --include 0xBB,0xBE --exclude 0xBE
+```
+
+An explicit `--include` replaces the default include set, not detected properties.
+`--exclude` always wins. Values are hexadecimal, case-insensitive, with optional
+`0x` prefixes; `--include ''` sets the include set to empty. To collect only an
+explicit include list, use `--detect=false` as well.
+
+`--detect` controls **property detection**, independently of appliance discovery.
+Using `--target` disables appliance discovery but leaves property detection on.
+The initial `0x9F` metadata request is outside the property filter when detection
+is enabled; `--detect=false` disables that metadata request entirely. `--exclude`
+also applies to explicitly included/default major properties.
+
+Queries use only Get (`0x62`); the exporter never changes appliance settings.
+Individual timeouts, negative responses, and socket errors do not stop the other
+properties. `--timeout` defaults to 1 second and `--request-delay` to 0.1 seconds.
+Collection is serial to avoid flooding appliances. The interval defaults to 60
+seconds; when a collection takes longer, the next cycle starts after completion,
+without overlapping. An unavailable device can still take roughly ten seconds per fallback
+collection with default timeouts. Narrow `--include` or adjust `--timeout`
+when necessary.
+
+## Output
+
+- `http://127.0.0.1:9806/metrics`: Prometheus text exposition.
+- `http://127.0.0.1:9806/properties`: latest full raw collection as JSON, including
+  unknown and manufacturer-specific properties, statuses, and collection times.
+- `python3 exporter.py --inspect`: discover and collect once, print the same JSON,
+  and exit. An empty JSON array means no air conditioners were discovered.
+
+All selected EPCs are read, and every attempted property has a
+`echonet_property_read_success{device,eoj,epc}` metric. This indicates a nonempty
+successful response, not whether its value is a valid physical measurement.
+Decoded measurements currently cover operation, fault, mode, target/room/outdoor
+temperature, instantaneous power, and cumulative energy. Unknown encodings are
+available as raw bytes in JSON; they are not guessed into numeric measurements.
+Reserved, out-of-range, and invalid-length values are omitted from decoded
+metrics. Cumulative energy is exposed in joules as a gauge because devices may
+reset it independently.
+
+Scrapes read an in-memory snapshot and do not trigger appliance queries. A new
+collection replaces the snapshot, so a failed property does not retain an old
+measurement. Check `echonet_last_collection_timestamp_seconds` for freshness,
+`echonet_devices` for discovery results, `echonet_collection_success` for worker
+errors, and `echonet_property_map_available` for fallback collection. A completed
+cycle can contain zero devices or failed properties; its success metric does
+not imply that any particular appliance responded.
+
+HTTP defaults to loopback. `--listen 0.0.0.0` allows a separate Prometheus to
+connect. Neither endpoint has authentication or TLS; keep it on a trusted network.
+The raw JSON/inspect output can include device identifiers and installation
+metadata. Do not commit real output or home IP addresses to a public repository.
+
+## Container
+
+```sh
+docker build -t echonet-lite-exporter .
+docker run --rm --network host echonet-lite-exporter --interface LOCAL_IPV4
+```
+
+Host networking on Linux is the straightforward option for multicast discovery.
+Other container environments must provide working multicast/LAN access; ordinary
+HTTP port publishing alone is insufficient for discovery. Manual unicast targets
+can be used if the container network permits UDP requests and replies. Native
+Python execution is an alternative to container networking. Root is not required.
+The image binds HTTP on all interfaces by default; restrict network access.
+
+## Prometheus
+
+```yaml
+scrape_configs:
+  - job_name: echonet
+    static_configs:
+      - targets: ['exporter-host:9806']
+```
+
+Device labels use the current IPv4 address and EOJ. DHCP changes create new
+series; DHCP reservations are useful for stable history even with discovery.
+
+## Development
+
+```sh
+python3 -m unittest -v
+```
+
+The CI matrix covers Python 3.11–3.14 and builds the container. These checks use
+simulated protocol responses; real LAN compatibility depends on the appliance
+and network. Protocol references: [ECHONET Lite specification](https://echonet.jp/spec_v114_lite/)
+and [device object definitions](https://echonet.jp/spec_object_r/).
