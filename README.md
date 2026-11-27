@@ -117,12 +117,28 @@ metrics. Cumulative energy is exposed in joules as a gauge because devices may
 reset it independently.
 
 Scrapes read an in-memory snapshot and do not trigger appliance queries. A new
-collection replaces the snapshot, so a failed property does not retain an old
-measurement. Check `echonet_last_collection_timestamp_seconds` for freshness,
-`echonet_devices` for discovery results, `echonet_collection_success` for worker
-errors, and `echonet_property_map_available` for fallback collection. A completed
-cycle can contain zero devices or failed properties; its success metric does
-not imply that any particular appliance responded.
+collection replaces the snapshot, so failed properties do not retain old values.
+`echonet_collection_success` is 1 only when at least one device was collected,
+discovery did not fail, every device has an identity, and every selected property
+returned a nonempty successful Get response. `echonet_device_collection_success`
+reports the same read criteria per identified device. A partial failure sets
+success to 0 while preserving other successfully collected measurements.
+Reserved or invalid physical measurements are still omitted independently of
+whether their Get request succeeded.
+
+Failures include their operation, address, object code, EPC, and cause in stderr
+logs and the JSON property `error` field. Map detection failures use
+`property_map_error`; identity failures use `identity_error`. A successful
+fallback collection can have success=1 with map_available=false. Cached failures
+are logged once per property per device per cycle; intentional cancellation is
+not logged as a read failure. Error text and raw values are never metric labels.
+
+Discovery failures keep collecting previously known endpoints and retry discovery
+at the next collection interval. The cycle remains unsuccessful until discovery
+recovers. `echonet_last_collection_timestamp_seconds` records the latest completed
+attempt, including failures; it is not a last-success timestamp. Use
+`echonet_devices`, `echonet_property_read_success`, and
+`echonet_property_map_available` to locate the failure.
 
 HTTP defaults to loopback. `--listen 0.0.0.0` allows a separate Prometheus to
 connect. Neither endpoint has authentication or TLS; keep it on a trusted network.

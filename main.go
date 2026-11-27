@@ -108,14 +108,17 @@ type state struct {
 	Success bool
 }
 
-func (s *state) replace(devices []deviceCollection, success bool) {
+func (s *state) replace(devices []deviceCollection, discoveryError error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Devices = devices
-	s.Success = success
-	if success {
-		s.Last = float64(time.Now().UnixNano()) / 1e9
+	s.Success = discoveryError == nil && len(devices) > 0
+	for _, result := range devices {
+		if !result.Successful() {
+			s.Success = false
+		}
 	}
+	s.Last = float64(time.Now().UnixNano()) / 1e9
 }
 func (s *state) handler() http.Handler {
 	mux := http.NewServeMux()
@@ -147,34 +150,42 @@ func (s *state) handler() http.Handler {
 	})
 	return mux
 }
-func runWorker(ctx context.Context, c *client, cfg config, s *state) {
+
+type deviceClient interface {
+	propertyReader
+	DiscoverAirConditioners(ctx context.Context) ([]deviceEndpoint, error)
+}
+
+func runWorker(ctx context.Context, source deviceClient, cfg config, snapshot *state) {
 	devices := cfg.Targets
 	var nextDiscovery time.Time
 	for ctx.Err() == nil {
 		start := time.Now()
-		var err error
+		var discoveryError error
 		if len(cfg.Targets) == 0 && !start.Before(nextDiscovery) {
-			devices, err = c.DiscoverAirConditioners(ctx)
-			nextDiscovery = start.Add(cfg.DiscoveryInterval)
+			var discovered []deviceEndpoint
+			discovered, discoveryError = source.DiscoverAirConditioners(ctx)
+			if discoveryError == nil {
+				devices = discovered
+				nextDiscovery = start.Add(cfg.DiscoveryInterval)
+			} else {
+				nextDiscovery = start.Add(cfg.Interval)
+				if ctx.Err() == nil {
+					log.Printf("Device discovery failed; retrying next collection: %v", discoveryError)
+				}
+			}
 		}
 		fresh := make([]deviceCollection, 0, len(devices))
-		if err == nil {
-			for _, d := range devices {
-				if ctx.Err() != nil {
-					return
-				}
-				fresh = append(fresh, collectDevice(ctx, c, d, cfg.Collection))
+		for _, target := range devices {
+			if ctx.Err() != nil {
+				return
 			}
+			fresh = append(fresh, collectDevice(ctx, source, target, cfg.Collection))
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
-			log.Printf("Collection cycle failed: %v", err)
-			s.replace(nil, false)
-		} else {
-			s.replace(fresh, true)
-		}
+		snapshot.replace(fresh, discoveryError)
 		if wait(ctx, cfg.Interval-time.Since(start)) != nil {
 			return
 		}
@@ -186,7 +197,7 @@ func run(ctx context.Context, args []string, output, errOutput io.Writer) error 
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("parse configuration: %w", err)
 	}
 	c, err := newClient(clientOptions{
 		BindAddress:        cfg.Bind,
@@ -197,7 +208,7 @@ func run(ctx context.Context, args []string, output, errOutput io.Writer) error 
 		RequestDelay:       cfg.RequestDelay,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("initialize ECHONET Lite client: %w", err)
 	}
 	defer c.conn.Close()
 	ctx, cancel := context.WithCancel(ctx)

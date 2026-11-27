@@ -175,7 +175,7 @@ func TestMetricsAndHTTP(t *testing.T) {
 	s := &state{}
 	s.replace([]deviceCollection{{Identity: deviceIdentity{ID: "192.0.2.1"}, IPAddress: "192.0.2.1", ObjectCode: "013001", Timestamp: 123, Properties: map[string]propertyReading{
 		"BB": {Status: "ok", Value: "fb"}, "BE": {Status: "ok", Value: "7e"}, "84": {Status: "ok", Value: "fffe"}, "F6": {Status: "ok", Value: "abcd"}, "B3": {Status: "timeout"},
-	}}}, true)
+	}}}, nil)
 	h := s.handler()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
@@ -196,7 +196,7 @@ func TestMetricsAndHTTP(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil || len(rows) != 1 {
 		t.Fatal(rec.Body.String(), err)
 	}
-	s.replace(nil, false)
+	s.replace(nil, errors.New("simulated collection failure"))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	if strings.Contains(rec.Body.String(), "room_temperature") {

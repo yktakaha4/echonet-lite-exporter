@@ -88,7 +88,7 @@ func renderMetrics(devices []deviceCollection, last float64, success bool) strin
 		}
 		fmt.Fprintf(&out, "%s%s %s\n", name, labels, strconv.FormatFloat(value, 'g', -1, 64))
 	}
-	emit("collection_success", "Whether the most recent collection cycle completed.", "", boolNumber(success))
+	emit("collection_success", "Whether discovery succeeded and every device had an identity and all selected property reads succeeded.", "", boolNumber(success))
 	emit("last_collection_timestamp_seconds", "Last completed collection cycle.", "", last)
 	emit("devices", "Number of devices in the latest collection.", "", float64(len(devices)))
 	for _, d := range devices {
@@ -101,6 +101,7 @@ func renderMetrics(devices []deviceCollection, last float64, success bool) strin
 		labels := fmt.Sprintf("device=\"%s\",eoj=\"%s\"", escapeLabel(identity.ID), escapeLabel(d.ObjectCode))
 		infoLabels := fmt.Sprintf("{%s,address=\"%s\"}", labels, escapeLabel(d.IPAddress))
 		emit("device_info", "Device identity and current network address.", infoLabels, 1)
+		emit("device_collection_success", "Whether this device had an identity and all selected property reads succeeded.", "{"+labels+"}", boolNumber(d.Successful()))
 		emit("property_map_available", "Whether the Get property map was readable.", "{"+labels+"}", boolNumber(d.MapAvailable))
 		emit("device_last_collection_timestamp_seconds", "Last collection of this device.", "{"+labels+"}", d.Timestamp)
 		codes := make([]string, 0, len(d.Properties))

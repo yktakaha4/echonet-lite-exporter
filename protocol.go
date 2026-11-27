@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strings"
@@ -43,6 +44,7 @@ var defaultInclude = []byte{
 	propertyRoomTemperature, propertyOutdoorTemperature,
 }
 var errResponseTimeout = errors.New("property response timed out")
+var errPropertyUnavailable = errors.New("property unavailable")
 
 type objectCode struct {
 	ClassGroup byte
@@ -421,6 +423,7 @@ func (c *client) DiscoverAirConditioners(ctx context.Context) ([]deviceEndpoint,
 type propertyReading struct {
 	Status string `json:"status"`
 	Value  string `json:"value"`
+	Error  string `json:"error,omitempty"`
 }
 type deviceIdentity struct {
 	ID string `json:"id"`
@@ -479,6 +482,15 @@ func (reader *devicePropertyReader) Read(ctx context.Context, propertyCode byte)
 		return result.Response, result.Err
 	}
 	response, err := reader.source.ReadProperty(ctx, reader.endpoint, propertyCode)
+	if err == nil && (response.ServiceCode != serviceGetResponse || len(response.Data) == 0) {
+		err = fmt.Errorf("%w: response service=0x%02X, payload length=%d", errPropertyUnavailable, response.ServiceCode, len(response.Data))
+	}
+	if err != nil {
+		err = fmt.Errorf("read property address=%s object=%X epc=0x%02X: %w", reader.endpoint.IPAddress, reader.endpoint.Object.Bytes(), propertyCode, err)
+		if !errors.Is(err, context.Canceled) {
+			log.Printf("Property read failed: %v", err)
+		}
+	}
 	if reader.results == nil {
 		reader.results = map[byte]propertyReadResult{}
 	}
@@ -540,15 +552,29 @@ func resolveDeviceIdentity(ctx context.Context, reader *devicePropertyReader, so
 }
 
 type deviceCollection struct {
-	Identity     deviceIdentity             `json:"identity"`
-	IPAddress    string                     `json:"address"`
-	ObjectCode   string                     `json:"eoj"`
-	MapAvailable bool                       `json:"map_available"`
-	Properties   map[string]propertyReading `json:"properties"`
-	Timestamp    float64                    `json:"timestamp"`
+	Identity         deviceIdentity             `json:"identity"`
+	IPAddress        string                     `json:"address"`
+	ObjectCode       string                     `json:"eoj"`
+	MapAvailable     bool                       `json:"map_available"`
+	PropertyMapError string                     `json:"property_map_error,omitempty"`
+	IdentityError    string                     `json:"identity_error,omitempty"`
+	Properties       map[string]propertyReading `json:"properties"`
+	Timestamp        float64                    `json:"timestamp"`
 }
 type propertyReader interface {
 	ReadProperty(ctx context.Context, target deviceEndpoint, propertyCode byte) (propertyResponse, error)
+}
+
+func (result deviceCollection) Successful() bool {
+	if result.Identity.ID == "" || len(result.Properties) == 0 {
+		return false
+	}
+	for _, reading := range result.Properties {
+		if reading.Status != "ok" {
+			return false
+		}
+	}
+	return true
 }
 
 func collectDevice(ctx context.Context, source propertyReader, target deviceEndpoint, options collectionOptions) deviceCollection {
@@ -556,10 +582,16 @@ func collectDevice(ctx context.Context, source propertyReader, target deviceEndp
 	identity := resolveDeviceIdentity(ctx, reader, options.IdentitySources)
 	selection := options.Properties
 	var detectedProperties []byte
+	var mapError error
 	if selection.Detect {
 		response, err := reader.Read(ctx, propertyGetMap)
-		if err == nil && response.ServiceCode == serviceGetResponse {
-			detectedProperties, _ = decodePropertyMap(response.Data)
+		mapError = err
+		if err == nil {
+			detectedProperties, mapError = decodePropertyMap(response.Data)
+			if mapError != nil {
+				mapError = fmt.Errorf("decode property map address=%s object=%X epc=0x%02X: %w", target.IPAddress, target.Object.Bytes(), propertyGetMap, mapError)
+				log.Printf("Property detection failed; using configured properties: %v", mapError)
+			}
 		}
 	}
 	result := deviceCollection{
@@ -569,20 +601,31 @@ func collectDevice(ctx context.Context, source propertyReader, target deviceEndp
 		MapAvailable: detectedProperties != nil,
 		Properties:   map[string]propertyReading{},
 	}
+	if mapError != nil {
+		result.PropertyMapError = mapError.Error()
+	}
+	if identity.ID == "" && ctx.Err() == nil {
+		result.IdentityError = fmt.Sprintf("identify device address=%s object=%X: no usable identifier from configured sources %v", target.IPAddress, target.Object.Bytes(), options.IdentitySources)
+		log.Printf("Device identification failed: %s", result.IdentityError)
+	}
 	for _, propertyCode := range selection.Resolve(detectedProperties) {
 		if ctx.Err() != nil {
 			break
 		}
 		response, err := reader.Read(ctx, propertyCode)
-		reading := propertyReading{Status: "unavailable"}
+		reading := propertyReading{Status: "ok"}
 		switch {
 		case errors.Is(err, errResponseTimeout):
 			reading.Status = "timeout"
+		case errors.Is(err, errPropertyUnavailable):
+			reading.Status = "unavailable"
 		case err != nil:
 			reading.Status = "error"
-		case response.ServiceCode == serviceGetResponse && len(response.Data) > 0:
-			reading.Status = "ok"
+		default:
 			reading.Value = hex.EncodeToString(response.Data)
+		}
+		if err != nil {
+			reading.Error = err.Error()
 		}
 		result.Properties[fmt.Sprintf("%02X", propertyCode)] = reading
 	}
