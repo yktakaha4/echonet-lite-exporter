@@ -1,11 +1,22 @@
 # echonet-lite-exporter
 
-Read-only ECHONET Lite home air conditioner collector and Prometheus exporter.
-Written in Go using only the standard library. Builds into a single
-executable; no language runtime installation or third-party Go modules are needed. Go 1.26+ is required to build from source.
-No Kubernetes, vendor cloud, MQTT, or home-specific configuration is required.
+A read-only Prometheus exporter for ECHONET Lite home air conditioners.
+
+- **Follows DHCP address changes.** Periodically rediscovers devices on the LAN.
+  Stable device identifiers keep measurement history together when IPs change.
+- **Zero external dependencies.** Written entirely with the Go standard library
+  and built into a single executable.
+- **Focused on metrics.** Collects appliance state, temperatures, power, and
+  energy without changing appliance settings.
+- **Configurable collection.** Detects readable properties, applies include and
+  exclude filters, and tries device identity sources in your chosen order.
+
+History continuity requires a stable device identifier. Falling back to IP-based
+identity creates new series when the address changes.
 
 ## Run
+
+Build with Go 1.26 or later:
 
 ```sh
 CGO_ENABLED=0 go build -o echonet-lite-exporter .
@@ -97,8 +108,8 @@ when necessary.
 - `./echonet-lite-exporter --inspect`: discover and collect once, print the same JSON,
   and exit. An empty JSON array means no air conditioners were discovered.
 
-All selected EPCs are read, and every attempted property has a
-`echonet_property_read_success{device,eoj,epc}` metric. This indicates a nonempty
+All selected EPCs are read. For identified devices, each attempted property has
+an `echonet_property_read_success{device,eoj,epc}` metric. This indicates a nonempty
 successful response, not whether its value is a valid physical measurement.
 Decoded measurements currently cover operation, fault, mode, target/room/outdoor
 temperature, instantaneous power, and cumulative energy. Unknown encodings are
@@ -151,7 +162,7 @@ addresses remain connection endpoints. Choose identity sources in priority order
 ./echonet-lite-exporter --identity-sources=identification_number,serial_number,ip_address
 # Require a device identifier; never silently use the IP address.
 ./echonet-lite-exporter --identity-sources=identification_number,serial_number
-# Explicitly use the old address-based identity.
+# Use the current IP address as identity.
 ./echonet-lite-exporter --identity-sources=ip_address
 ```
 
@@ -179,8 +190,7 @@ With a consistent identifier, measurement series survive IP changes. Rediscovery
 updates endpoints; manually configured targets must be updated when their address
 changes. Switching the selected source changes the identity and creates new
 series. Identifier persistence across a factory reset or adapter replacement
-depends on the appliance. MAC addresses are not currently an identity source;
-remote neighbor-table access is not portable across networks and operating systems.
+depends on the appliance.
 
 ## Development
 
