@@ -99,7 +99,7 @@ func renderMetrics(devices []deviceCollection, last float64, success bool) strin
 			continue
 		}
 		labels := fmt.Sprintf("device=\"%s\",eoj=\"%s\"", escapeLabel(identity.ID), escapeLabel(d.ObjectCode))
-		infoLabels := fmt.Sprintf("{%s,address=\"%s\",identity_source=\"%s\"}", labels, escapeLabel(d.IPAddress), escapeLabel(identity.Source))
+		infoLabels := fmt.Sprintf("{%s,address=\"%s\"}", labels, escapeLabel(d.IPAddress))
 		emit("device_info", "Device identity and current network address.", infoLabels, 1)
 		emit("property_map_available", "Whether the Get property map was readable.", "{"+labels+"}", boolNumber(d.MapAvailable))
 		emit("device_last_collection_timestamp_seconds", "Last collection of this device.", "{"+labels+"}", d.Timestamp)
