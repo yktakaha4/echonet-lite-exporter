@@ -13,25 +13,85 @@ import (
 	"time"
 )
 
-var controller = [3]byte{5, 255, 1}
-var node = [3]byte{14, 240, 1}
+const (
+	serviceGet                 byte = 0x62
+	serviceGetResponse         byte = 0x72
+	serviceGetUnavailable      byte = 0x52
+	propertyOperationStatus    byte = 0x80
+	propertyPower              byte = 0x84
+	propertyEnergy             byte = 0x85
+	propertyFaultStatus        byte = 0x88
+	propertyGetMap             byte = 0x9F
+	propertyFanSpeed           byte = 0xA0
+	propertyOperationMode      byte = 0xB0
+	propertyTargetTemperature  byte = 0xB3
+	propertyRoomTemperature    byte = 0xBB
+	propertyOutdoorTemperature byte = 0xBE
+	propertyInstanceList       byte = 0xD6
+)
+
+var controllerObject = objectCode{ClassGroup: 0x05, Class: 0xFF, Instance: 0x01}
+var nodeProfileObject = objectCode{ClassGroup: 0x0E, Class: 0xF0, Instance: 0x01}
 var multicast = net.IPv4(224, 0, 23, 0)
-var defaultInclude = []byte{0x80, 0x84, 0x85, 0x88, 0xA0, 0xB0, 0xB3, 0xBB, 0xBE}
+var defaultInclude = []byte{
+	propertyOperationStatus, propertyPower, propertyEnergy, propertyFaultStatus,
+	propertyFanSpeed, propertyOperationMode, propertyTargetTemperature,
+	propertyRoomTemperature, propertyOutdoorTemperature,
+}
+var errResponseTimeout = errors.New("property response timed out")
+
+type objectCode struct {
+	ClassGroup byte
+	Class      byte
+	Instance   byte
+}
+
+func (object objectCode) Bytes() []byte {
+	return []byte{object.ClassGroup, object.Class, object.Instance}
+}
+
+func (object objectCode) IsAirConditioner() bool {
+	return object.ClassGroup == 0x01 && object.Class == 0x30 && object.Instance != 0
+}
 
 type device struct {
-	Address string
-	EOJ     [3]byte
+	IPAddress string
+	Object    objectCode
 }
-type reply struct {
-	Device device
-	ESV    byte
-	Value  []byte
+
+type propertyResponse struct {
+	Device      device
+	ServiceCode byte
+	Data        []byte
 }
+
 type frame struct {
-	TID            uint16
-	Source, Target [3]byte
-	ESV            byte
-	Properties     map[byte][]byte
+	TransactionID     uint16
+	SourceObject      objectCode
+	DestinationObject objectCode
+	ServiceCode       byte
+	Properties        map[byte][]byte
+}
+
+type getRequest struct {
+	TransactionID     uint16
+	SourceObject      objectCode
+	DestinationObject objectCode
+	PropertyCode      byte
+}
+
+func (request getRequest) Bytes() []byte {
+	raw := []byte{0x10, 0x81, 0, 0}
+	binary.BigEndian.PutUint16(raw[2:], request.TransactionID)
+	raw = append(raw, request.SourceObject.Bytes()...)
+	raw = append(raw, request.DestinationObject.Bytes()...)
+	return append(raw, serviceGet, 1, request.PropertyCode, 0)
+}
+
+type propertySelection struct {
+	Detect  bool
+	Include []byte
+	Exclude []byte
 }
 
 func parseEPCs(s string) ([]byte, error) {
@@ -56,7 +116,7 @@ func parseEPCs(s string) ([]byte, error) {
 	}
 	return result, nil
 }
-func decodeMap(raw []byte) ([]byte, error) {
+func decodePropertyMap(raw []byte) ([]byte, error) {
 	if len(raw) == 0 || raw[0] == 0 {
 		return nil, errors.New("empty property map")
 	}
@@ -91,17 +151,17 @@ func decodeMap(raw []byte) ([]byte, error) {
 	}
 	return props, nil
 }
-func selectProperties(mapped, include, exclude []byte, detect bool) []byte {
+func (selection propertySelection) Resolve(detectedProperties []byte) []byte {
 	selected := map[byte]bool{}
-	if detect {
-		for _, epc := range mapped {
+	if selection.Detect {
+		for _, epc := range detectedProperties {
 			selected[epc] = true
 		}
 	}
-	for _, epc := range include {
+	for _, epc := range selection.Include {
 		selected[epc] = true
 	}
-	for _, epc := range exclude {
+	for _, epc := range selection.Exclude {
 		delete(selected, epc)
 	}
 	result := make([]byte, 0, len(selected))
@@ -116,10 +176,10 @@ func parseFrame(raw []byte) (frame, error) {
 	if len(raw) < 12 || raw[0] != 0x10 || raw[1] != 0x81 {
 		return f, errors.New("invalid ECHONET header")
 	}
-	f.TID = binary.BigEndian.Uint16(raw[2:4])
-	copy(f.Source[:], raw[4:7])
-	copy(f.Target[:], raw[7:10])
-	f.ESV = raw[10]
+	f.TransactionID = binary.BigEndian.Uint16(raw[2:4])
+	f.SourceObject = objectCode{ClassGroup: raw[4], Class: raw[5], Instance: raw[6]}
+	f.DestinationObject = objectCode{ClassGroup: raw[7], Class: raw[8], Instance: raw[9]}
+	f.ServiceCode = raw[10]
 	f.Properties = map[byte][]byte{}
 	offset := 12
 	for i := 0; i < int(raw[11]); i++ {
@@ -139,20 +199,13 @@ func parseFrame(raw []byte) (frame, error) {
 	}
 	return f, nil
 }
-func getFrame(tid uint16, eoj [3]byte, epc byte) []byte {
-	raw := []byte{0x10, 0x81, 0, 0}
-	binary.BigEndian.PutUint16(raw[2:], tid)
-	raw = append(raw, controller[:]...)
-	raw = append(raw, eoj[:]...)
-	return append(raw, 0x62, 1, epc, 0)
-}
 func parseTarget(value string) (device, error) {
 	parts := strings.Split(value, "/")
-	d := device{Address: parts[0], EOJ: [3]byte{1, 0x30, 1}}
-	if ip := net.ParseIP(d.Address); ip == nil || ip.To4() == nil {
+	d := device{IPAddress: parts[0], Object: objectCode{ClassGroup: 0x01, Class: 0x30, Instance: 0x01}}
+	if ip := net.ParseIP(d.IPAddress); ip == nil || ip.To4() == nil {
 		return d, errors.New("target must be IPv4[/013001]")
 	}
-	d.Address = net.ParseIP(d.Address).To4().String()
+	d.IPAddress = net.ParseIP(d.IPAddress).To4().String()
 	if len(parts) > 2 {
 		return d, errors.New("invalid target")
 	}
@@ -161,9 +214,9 @@ func parseTarget(value string) (device, error) {
 		if err != nil || len(raw) != 3 {
 			return d, errors.New("invalid EOJ")
 		}
-		copy(d.EOJ[:], raw)
+		d.Object = objectCode{ClassGroup: raw[0], Class: raw[1], Instance: raw[2]}
 	}
-	if d.EOJ[0] != 1 || d.EOJ[1] != 0x30 || d.EOJ[2] == 0 {
+	if !d.Object.IsAirConditioner() {
 		return d, errors.New("target must be a home air conditioner")
 	}
 	return d, nil
@@ -192,40 +245,67 @@ func interfaceFor(value string) (*net.Interface, net.IP, error) {
 }
 
 type client struct {
-	conn           *net.UDPConn
-	timeout, delay time.Duration
-	last           time.Time
-	tid            uint16
+	conn                          *net.UDPConn
+	responseTimeout, requestDelay time.Duration
+	lastRequest                   time.Time
+	transactionID                 uint16
 }
 
-func newClient(bind, iface string, port int, discovery bool, timeout, delay time.Duration) (*client, error) {
-	if ip := net.ParseIP(bind); ip == nil || ip.To4() == nil {
+type clientOptions struct {
+	BindAddress        string
+	Interface          string
+	ListenPort         int
+	JoinMulticastGroup bool
+	ResponseTimeout    time.Duration
+	RequestDelay       time.Duration
+}
+
+func newClient(options clientOptions) (*client, error) {
+	if ip := net.ParseIP(options.BindAddress); ip == nil || ip.To4() == nil {
 		return nil, errors.New("bind must be an IPv4 address")
 	}
-	if iface == "" && bind != "0.0.0.0" {
-		iface = bind
+	if options.Interface == "" && options.BindAddress != "0.0.0.0" {
+		options.Interface = options.BindAddress
 	}
-	ifi, ip, err := interfaceFor(iface)
+	networkInterface, interfaceIP, err := interfaceFor(options.Interface)
 	if err != nil {
 		return nil, err
 	}
-	var conn *net.UDPConn
-	if discovery {
-		conn, err = net.ListenMulticastUDP("udp4", ifi, &net.UDPAddr{IP: multicast, Port: port})
+	var connection *net.UDPConn
+	if options.JoinMulticastGroup {
+		connection, err = net.ListenMulticastUDP("udp4", networkInterface, &net.UDPAddr{IP: multicast, Port: options.ListenPort})
 	} else {
-		conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(bind), Port: port})
+		connection, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(options.BindAddress), Port: options.ListenPort})
 	}
 	if err != nil {
 		return nil, err
 	}
-	if discovery {
-		if err = configureMulticast(conn, ip); err != nil {
-			conn.Close()
+	if options.JoinMulticastGroup {
+		if err = configureMulticast(connection, interfaceIP); err != nil {
+			connection.Close()
 			return nil, err
 		}
 	}
-	return &client{conn: conn, timeout: timeout, delay: delay}, nil
+	return &client{conn: connection, responseTimeout: options.ResponseTimeout, requestDelay: options.RequestDelay}, nil
 }
+
+type propertyQuery struct {
+	Device                   device
+	PropertyCode             byte
+	WaitForMultipleResponses bool
+}
+
+func (c *client) ReadProperty(ctx context.Context, target device, propertyCode byte) (propertyResponse, error) {
+	responses, err := c.exchange(ctx, propertyQuery{Device: target, PropertyCode: propertyCode})
+	if err != nil {
+		return propertyResponse{}, err
+	}
+	if len(responses) == 0 {
+		return propertyResponse{}, errResponseTimeout
+	}
+	return responses[0], nil
+}
+
 func wait(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(max(d, 0))
 	defer timer.Stop()
@@ -236,24 +316,30 @@ func wait(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
-func (c *client) Get(ctx context.Context, d device, epc byte, discovery bool) ([]reply, error) {
-	if err := wait(ctx, c.delay-time.Since(c.last)); err != nil {
+func (c *client) exchange(ctx context.Context, query propertyQuery) ([]propertyResponse, error) {
+	if err := wait(ctx, c.requestDelay-time.Since(c.lastRequest)); err != nil {
 		return nil, err
 	}
-	c.tid++
-	raw := getFrame(c.tid, d.EOJ, epc)
-	if _, err := c.conn.WriteToUDP(raw, &net.UDPAddr{IP: net.ParseIP(d.Address), Port: 3610}); err != nil {
+	c.transactionID++
+	request := getRequest{
+		TransactionID:     c.transactionID,
+		SourceObject:      controllerObject,
+		DestinationObject: query.Device.Object,
+		PropertyCode:      query.PropertyCode,
+	}
+	raw := request.Bytes()
+	if _, err := c.conn.WriteToUDP(raw, &net.UDPAddr{IP: net.ParseIP(query.Device.IPAddress), Port: 3610}); err != nil {
 		return nil, err
 	}
-	c.last = time.Now()
-	deadline := c.last.Add(c.timeout)
+	c.lastRequest = time.Now()
+	deadline := c.lastRequest.Add(c.responseTimeout)
 	if stop, ok := ctx.Deadline(); ok && stop.Before(deadline) {
 		deadline = stop
 	}
 	if err := c.conn.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
-	var results []reply
+	var results []propertyResponse
 	buf := make([]byte, 4096)
 	for {
 		n, peer, err := c.conn.ReadFromUDP(buf)
@@ -271,39 +357,42 @@ func (c *client) Get(ctx context.Context, d device, epc byte, discovery bool) ([
 		if err != nil {
 			continue
 		}
-		value, ok := f.Properties[epc]
-		if !ok || f.TID != c.tid || f.Target != controller || peer.Port != 3610 || (f.ESV != 0x72 && f.ESV != 0x52) {
+		value, ok := f.Properties[query.PropertyCode]
+		if !ok || f.TransactionID != c.transactionID || f.DestinationObject != controllerObject || peer.Port != 3610 || (f.ServiceCode != serviceGetResponse && f.ServiceCode != serviceGetUnavailable) {
 			continue
 		}
-		if discovery {
-			if f.Source[0] != node[0] || f.Source[1] != node[1] {
+		if query.WaitForMultipleResponses {
+			if f.SourceObject.ClassGroup != nodeProfileObject.ClassGroup || f.SourceObject.Class != nodeProfileObject.Class {
 				continue
 			}
-		} else if peer.IP.String() != d.Address || f.Source != d.EOJ {
+		} else if peer.IP.String() != query.Device.IPAddress || f.SourceObject != query.Device.Object {
 			continue
 		}
-		results = append(results, reply{Device: device{Address: peer.IP.String(), EOJ: f.Source}, ESV: f.ESV, Value: value})
-		if !discovery {
+		results = append(results, propertyResponse{Device: device{IPAddress: peer.IP.String(), Object: f.SourceObject}, ServiceCode: f.ServiceCode, Data: value})
+		if !query.WaitForMultipleResponses {
 			return results, nil
 		}
 	}
 }
-func (c *client) Discover(ctx context.Context) ([]device, error) {
+func (c *client) DiscoverAirConditioners(ctx context.Context) ([]device, error) {
 	found := map[device]bool{}
 	for attempt := 0; attempt < 2; attempt++ {
-		replies, err := c.Get(ctx, device{Address: multicast.String(), EOJ: node}, 0xD6, true)
+		replies, err := c.exchange(ctx, propertyQuery{
+			Device:                   device{IPAddress: multicast.String(), Object: nodeProfileObject},
+			PropertyCode:             propertyInstanceList,
+			WaitForMultipleResponses: true,
+		})
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range replies {
-			if r.ESV != 0x72 || len(r.Value) == 0 || len(r.Value) != 1+3*int(r.Value[0]) {
+			if r.ServiceCode != serviceGetResponse || len(r.Data) == 0 || len(r.Data) != 1+3*int(r.Data[0]) {
 				continue
 			}
-			for offset := 1; offset < len(r.Value); offset += 3 {
-				var eoj [3]byte
-				copy(eoj[:], r.Value[offset:offset+3])
-				if eoj[0] == 1 && eoj[1] == 0x30 && eoj[2] != 0 {
-					found[device{r.Device.Address, eoj}] = true
+			for offset := 1; offset < len(r.Data); offset += 3 {
+				object := objectCode{ClassGroup: r.Data[offset], Class: r.Data[offset+1], Instance: r.Data[offset+2]}
+				if object.IsAirConditioner() {
+					found[device{IPAddress: r.Device.IPAddress, Object: object}] = true
 				}
 			}
 		}
@@ -313,55 +402,59 @@ func (c *client) Discover(ctx context.Context) ([]device, error) {
 		result = append(result, d)
 	}
 	sort.Slice(result, func(i, j int) bool {
-		if result[i].Address != result[j].Address {
-			return result[i].Address < result[j].Address
+		if result[i].IPAddress != result[j].IPAddress {
+			return result[i].IPAddress < result[j].IPAddress
 		}
-		return bytes.Compare(result[i].EOJ[:], result[j].EOJ[:]) < 0
+		return bytes.Compare(result[i].Object.Bytes(), result[j].Object.Bytes()) < 0
 	})
 	return result, nil
 }
 
-type property struct {
+type propertyReading struct {
 	Status string `json:"status"`
 	Value  string `json:"value"`
 }
-type collection struct {
-	Address      string              `json:"address"`
-	EOJ          string              `json:"eoj"`
-	MapAvailable bool                `json:"map_available"`
-	Properties   map[string]property `json:"properties"`
-	Timestamp    float64             `json:"timestamp"`
+type deviceCollection struct {
+	IPAddress    string                     `json:"address"`
+	ObjectCode   string                     `json:"eoj"`
+	MapAvailable bool                       `json:"map_available"`
+	Properties   map[string]propertyReading `json:"properties"`
+	Timestamp    float64                    `json:"timestamp"`
 }
-type getter interface {
-	Get(context.Context, device, byte, bool) ([]reply, error)
+type propertyReader interface {
+	ReadProperty(ctx context.Context, target device, propertyCode byte) (propertyResponse, error)
 }
 
-func collectDevice(ctx context.Context, c getter, d device, include, exclude []byte, detect bool) collection {
-	var mapped []byte
-	if detect {
-		responses, err := c.Get(ctx, d, 0x9F, false)
-		if err == nil && len(responses) > 0 && responses[0].ESV == 0x72 {
-			mapped, _ = decodeMap(responses[0].Value)
+func collectDevice(ctx context.Context, reader propertyReader, target device, selection propertySelection) deviceCollection {
+	var detectedProperties []byte
+	if selection.Detect {
+		response, err := reader.ReadProperty(ctx, target, propertyGetMap)
+		if err == nil && response.ServiceCode == serviceGetResponse {
+			detectedProperties, _ = decodePropertyMap(response.Data)
 		}
 	}
-	result := collection{Address: d.Address, EOJ: hex.EncodeToString(d.EOJ[:]), MapAvailable: mapped != nil, Properties: map[string]property{}}
-	for _, epc := range selectProperties(mapped, include, exclude, detect) {
+	result := deviceCollection{
+		IPAddress:    target.IPAddress,
+		ObjectCode:   hex.EncodeToString(target.Object.Bytes()),
+		MapAvailable: detectedProperties != nil,
+		Properties:   map[string]propertyReading{},
+	}
+	for _, propertyCode := range selection.Resolve(detectedProperties) {
 		if ctx.Err() != nil {
 			break
 		}
-		responses, err := c.Get(ctx, d, epc, false)
-		p := property{Status: "timeout"}
-		if err != nil {
-			p.Status = "error"
-		} else if len(responses) > 0 {
-			r := responses[0]
-			p.Status = "unavailable"
-			if r.ESV == 0x72 && len(r.Value) > 0 {
-				p.Status = "ok"
-				p.Value = hex.EncodeToString(r.Value)
-			}
+		response, err := reader.ReadProperty(ctx, target, propertyCode)
+		reading := propertyReading{Status: "unavailable"}
+		switch {
+		case errors.Is(err, errResponseTimeout):
+			reading.Status = "timeout"
+		case err != nil:
+			reading.Status = "error"
+		case response.ServiceCode == serviceGetResponse && len(response.Data) > 0:
+			reading.Status = "ok"
+			reading.Value = hex.EncodeToString(response.Data)
 		}
-		result.Properties[fmt.Sprintf("%02X", epc)] = p
+		result.Properties[fmt.Sprintf("%02X", propertyCode)] = reading
 	}
 	result.Timestamp = float64(time.Now().UnixNano()) / 1e9
 	return result

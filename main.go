@@ -21,13 +21,13 @@ type config struct {
 	Targets                                            []device
 	Bind, Interface, Listen                            string
 	UDPPort, Port                                      int
-	Detect, Inspect                                    bool
-	Include, Exclude                                   []byte
+	Inspect                                            bool
+	Properties                                         propertySelection
 	Interval, DiscoveryInterval, Timeout, RequestDelay time.Duration
 }
 
 func parseConfig(args []string, output io.Writer) (config, error) {
-	c := config{Include: append([]byte(nil), defaultInclude...)}
+	c := config{Properties: propertySelection{Include: append([]byte(nil), defaultInclude...)}}
 	f := flag.NewFlagSet("echonet-lite-exporter", flag.ContinueOnError)
 	f.SetOutput(output)
 	f.Func("target", "IPv4[/EOJ]; repeatable; disables appliance discovery", func(s string) error {
@@ -40,18 +40,18 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	f.StringVar(&c.Bind, "bind", "0.0.0.0", "UDP bind IPv4 address")
 	f.StringVar(&c.Interface, "interface", "", "LAN interface name or local IPv4 address")
 	f.IntVar(&c.UDPPort, "udp-port", 3610, "UDP listening port")
-	f.BoolVar(&c.Detect, "detect", true, "detect properties from Get map (independent of appliance discovery)")
+	f.BoolVar(&c.Properties.Detect, "detect", true, "detect properties from Get map (independent of appliance discovery)")
 	f.Func("include", "hex EPCs added to detection; default 80,84,85,88,A0,B0,B3,BB,BE; empty disables includes", func(s string) error {
 		v, err := parseEPCs(s)
 		if err == nil {
-			c.Include = v
+			c.Properties.Include = v
 		}
 		return err
 	})
 	f.Func("exclude", "hex EPCs to exclude; always takes precedence", func(s string) error {
 		v, err := parseEPCs(s)
 		if err == nil {
-			c.Exclude = v
+			c.Properties.Exclude = v
 		}
 		return err
 	})
@@ -88,12 +88,12 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 
 type state struct {
 	mu      sync.RWMutex
-	Devices []collection
+	Devices []deviceCollection
 	Last    float64
 	Success bool
 }
 
-func (s *state) replace(devices []collection, success bool) {
+func (s *state) replace(devices []deviceCollection, success bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Devices = devices
@@ -119,7 +119,7 @@ func (s *state) handler() http.Handler {
 		s.mu.RLock()
 		devices := s.Devices
 		if devices == nil {
-			devices = []collection{}
+			devices = []deviceCollection{}
 		}
 		body, err := json.Marshal(devices)
 		s.mu.RUnlock()
@@ -139,16 +139,16 @@ func runWorker(ctx context.Context, c *client, cfg config, s *state) {
 		start := time.Now()
 		var err error
 		if len(cfg.Targets) == 0 && !start.Before(nextDiscovery) {
-			devices, err = c.Discover(ctx)
+			devices, err = c.DiscoverAirConditioners(ctx)
 			nextDiscovery = start.Add(cfg.DiscoveryInterval)
 		}
-		fresh := make([]collection, 0, len(devices))
+		fresh := make([]deviceCollection, 0, len(devices))
 		if err == nil {
 			for _, d := range devices {
 				if ctx.Err() != nil {
 					return
 				}
-				fresh = append(fresh, collectDevice(ctx, c, d, cfg.Include, cfg.Exclude, cfg.Detect))
+				fresh = append(fresh, collectDevice(ctx, c, d, cfg.Properties))
 			}
 		}
 		if ctx.Err() != nil {
@@ -173,7 +173,14 @@ func run(ctx context.Context, args []string, output, errOutput io.Writer) error 
 	if err != nil {
 		return err
 	}
-	c, err := newClient(cfg.Bind, cfg.Interface, cfg.UDPPort, len(cfg.Targets) == 0, cfg.Timeout, cfg.RequestDelay)
+	c, err := newClient(clientOptions{
+		BindAddress:        cfg.Bind,
+		Interface:          cfg.Interface,
+		ListenPort:         cfg.UDPPort,
+		JoinMulticastGroup: len(cfg.Targets) == 0,
+		ResponseTimeout:    cfg.Timeout,
+		RequestDelay:       cfg.RequestDelay,
+	})
 	if err != nil {
 		return err
 	}
@@ -185,17 +192,17 @@ func run(ctx context.Context, args []string, output, errOutput io.Writer) error 
 	if cfg.Inspect {
 		devices := cfg.Targets
 		if len(devices) == 0 {
-			devices, err = c.Discover(ctx)
+			devices, err = c.DiscoverAirConditioners(ctx)
 			if err != nil {
 				return err
 			}
 		}
-		result := make([]collection, 0, len(devices))
+		result := make([]deviceCollection, 0, len(devices))
 		for _, d := range devices {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			result = append(result, collectDevice(ctx, c, d, cfg.Include, cfg.Exclude, cfg.Detect))
+			result = append(result, collectDevice(ctx, c, d, cfg.Properties))
 		}
 		enc := json.NewEncoder(output)
 		enc.SetIndent("", "  ")

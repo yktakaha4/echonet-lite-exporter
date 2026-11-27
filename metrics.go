@@ -77,7 +77,7 @@ func boolNumber(value bool) float64 {
 	}
 	return 0
 }
-func renderMetrics(devices []collection, last float64, success bool) string {
+func renderMetrics(devices []deviceCollection, last float64, success bool) string {
 	var out strings.Builder
 	emitted := map[string]bool{}
 	emit := func(name, help, labels string, value float64) {
@@ -92,7 +92,7 @@ func renderMetrics(devices []collection, last float64, success bool) string {
 	emit("last_collection_timestamp_seconds", "Last completed collection cycle.", "", last)
 	emit("devices", "Number of devices in the latest collection.", "", float64(len(devices)))
 	for _, d := range devices {
-		labels := fmt.Sprintf("device=\"%s\",eoj=\"%s\"", escapeLabel(d.Address), escapeLabel(d.EOJ))
+		labels := fmt.Sprintf("device=\"%s\",eoj=\"%s\"", escapeLabel(d.IPAddress), escapeLabel(d.ObjectCode))
 		emit("property_map_available", "Whether the Get property map was readable.", "{"+labels+"}", boolNumber(d.MapAvailable))
 		emit("device_last_collection_timestamp_seconds", "Last collection of this device.", "{"+labels+"}", d.Timestamp)
 		codes := make([]string, 0, len(d.Properties))

@@ -24,7 +24,7 @@ func fromHex(s string) []byte {
 	return b
 }
 func TestPropertyMaps(t *testing.T) {
-	got, err := decodeMap(fromHex("0380b3bb"))
+	got, err := decodePropertyMap(fromHex("0380b3bb"))
 	if err != nil || !reflect.DeepEqual(got, []byte{0x80, 0xB3, 0xBB}) {
 		t.Fatal(got, err)
 	}
@@ -33,7 +33,7 @@ func TestPropertyMaps(t *testing.T) {
 	for epc := 0x80; epc < 0x100; epc += 2 {
 		raw[1+(epc&15)] |= 1 << ((epc >> 4) - 8)
 	}
-	got, err = decodeMap(raw)
+	got, err = decodePropertyMap(raw)
 	if err != nil || len(got) != 64 {
 		t.Fatal(got, err)
 	}
@@ -43,7 +43,7 @@ func TestPropertyMaps(t *testing.T) {
 		}
 	}
 	for _, s := range []string{"", "00", "028080", "0180ff", "017f", "10ff"} {
-		if _, err := decodeMap(fromHex(s)); err == nil {
+		if _, err := decodePropertyMap(fromHex(s)); err == nil {
 			t.Errorf("accepted bad map %q", s)
 		}
 	}
@@ -61,7 +61,7 @@ func TestSelection(t *testing.T) {
 		{nil, []byte{0xBB}, []byte{0xBB}, true, []byte{}},
 	}
 	for _, tt := range cases {
-		got := selectProperties(tt.mapped, tt.include, tt.exclude, tt.detect)
+		got := (propertySelection{Detect: tt.detect, Include: tt.include, Exclude: tt.exclude}).Resolve(tt.mapped)
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("got %x want %x", got, tt.want)
 		}
@@ -69,15 +69,15 @@ func TestSelection(t *testing.T) {
 }
 func TestConfig(t *testing.T) {
 	c, err := parseConfig(nil, io.Discard)
-	if err != nil || !c.Detect || !reflect.DeepEqual(c.Include, defaultInclude) {
+	if err != nil || !c.Properties.Detect || !reflect.DeepEqual(c.Properties.Include, defaultInclude) {
 		t.Fatal(c, err)
 	}
 	c, err = parseConfig([]string{"--detect=false", "--include", "0xBB,be,BB", "--exclude", "0xbe", "--timeout", "500ms", "--target", "192.0.2.1", "--target", "192.0.2.1"}, io.Discard)
-	if err != nil || c.Detect || len(c.Targets) != 1 || c.Timeout != 500*time.Millisecond || !reflect.DeepEqual(c.Include, []byte{0xBB, 0xBE}) {
+	if err != nil || c.Properties.Detect || len(c.Targets) != 1 || c.Timeout != 500*time.Millisecond || !reflect.DeepEqual(c.Properties.Include, []byte{0xBB, 0xBE}) {
 		t.Fatal(c, err)
 	}
 	c, err = parseConfig([]string{"--include", ""}, io.Discard)
-	if err != nil || len(c.Include) != 0 {
+	if err != nil || len(c.Properties.Include) != 0 {
 		t.Fatal(c, err)
 	}
 	for _, args := range [][]string{{"--include", "garbage"}, {"--include", "0x79"}, {"--include", "0x100"}, {"--include", "80,"}, {"--timeout", "0s"}, {"--interval", "-1s"}, {"--port", "65536"}, {"--detect", "false"}, {"--target", "192.0.2.1/000001"}, {"--target", "::1"}} {
@@ -99,33 +99,40 @@ func TestFrames(t *testing.T) {
 			t.Errorf("accepted malformed frame %x", bad)
 		}
 	}
-	if got := getFrame(1, [3]byte{1, 0x30, 1}, 0xBB); !bytes.Equal(got, fromHex("1081000105ff010130016201bb00")) {
+	if got := (getRequest{TransactionID: 1, SourceObject: controllerObject, DestinationObject: objectCode{ClassGroup: 1, Class: 0x30, Instance: 1}, PropertyCode: propertyRoomTemperature}).Bytes(); !bytes.Equal(got, fromHex("1081000105ff010130016201bb00")) {
 		t.Fatal(hex.EncodeToString(got))
 	}
 }
 
-type fakeGetter struct {
+type fakePropertyReader struct {
 	calls  []byte
-	answer func(byte) ([]reply, error)
+	answer func(byte) ([]propertyResponse, error)
 }
 
-func (f *fakeGetter) Get(_ context.Context, _ device, epc byte, _ bool) ([]reply, error) {
-	f.calls = append(f.calls, epc)
-	return f.answer(epc)
+func (f *fakePropertyReader) ReadProperty(_ context.Context, _ device, propertyCode byte) (propertyResponse, error) {
+	f.calls = append(f.calls, propertyCode)
+	responses, err := f.answer(propertyCode)
+	if err != nil {
+		return propertyResponse{}, err
+	}
+	if len(responses) == 0 {
+		return propertyResponse{}, errResponseTimeout
+	}
+	return responses[0], nil
 }
 func TestCollectionFallback(t *testing.T) {
-	d := device{Address: "192.0.2.1", EOJ: [3]byte{1, 0x30, 1}}
+	d := device{IPAddress: "192.0.2.1", Object: objectCode{ClassGroup: 1, Class: 0x30, Instance: 1}}
 	for _, bad := range [][]byte{nil, {0}, {3, 0x80}} {
-		f := &fakeGetter{answer: func(epc byte) ([]reply, error) {
+		f := &fakePropertyReader{answer: func(epc byte) ([]propertyResponse, error) {
 			if epc == 0x9F {
-				return []reply{{ESV: 0x72, Value: bad}}, nil
+				return []propertyResponse{{ServiceCode: 0x72, Data: bad}}, nil
 			}
 			if epc == 0x84 {
 				return nil, nil
 			}
-			return []reply{{ESV: 0x72, Value: []byte{0x31}}}, nil
+			return []propertyResponse{{ServiceCode: 0x72, Data: []byte{0x31}}}, nil
 		}}
-		result := collectDevice(context.Background(), f, d, defaultInclude, []byte{0x85}, true)
+		result := collectDevice(context.Background(), f, d, propertySelection{Detect: true, Include: defaultInclude, Exclude: []byte{0x85}})
 		if result.MapAvailable || len(result.Properties) != 8 || result.Properties["84"].Status != "timeout" || result.Properties["BE"].Status != "ok" {
 			t.Fatal(result)
 		}
@@ -138,33 +145,35 @@ func TestCollectionFallback(t *testing.T) {
 	}
 }
 func TestDetectionDisabled(t *testing.T) {
-	f := &fakeGetter{answer: func(epc byte) ([]reply, error) { return []reply{{ESV: 0x72, Value: []byte{21}}}, nil }}
-	result := collectDevice(context.Background(), f, device{}, []byte{0xBB, 0xBE}, []byte{0xBE}, false)
+	f := &fakePropertyReader{answer: func(epc byte) ([]propertyResponse, error) {
+		return []propertyResponse{{ServiceCode: 0x72, Data: []byte{21}}}, nil
+	}}
+	result := collectDevice(context.Background(), f, device{}, propertySelection{Include: []byte{0xBB, 0xBE}, Exclude: []byte{0xBE}})
 	if !reflect.DeepEqual(f.calls, []byte{0xBB}) || len(result.Properties) != 1 {
 		t.Fatal(f.calls, result)
 	}
 }
 func TestDetectedUnionAndPropertyFailures(t *testing.T) {
-	f := &fakeGetter{answer: func(epc byte) ([]reply, error) {
+	f := &fakePropertyReader{answer: func(epc byte) ([]propertyResponse, error) {
 		switch epc {
 		case 0x9F:
-			return []reply{{ESV: 0x72, Value: fromHex("038084f6")}}, nil
+			return []propertyResponse{{ServiceCode: 0x72, Data: fromHex("038084f6")}}, nil
 		case 0x84:
 			return nil, errors.New("simulated socket error")
 		case 0xF6:
-			return []reply{{ESV: 0x52}}, nil
+			return []propertyResponse{{ServiceCode: 0x52}}, nil
 		default:
-			return []reply{{ESV: 0x72, Value: []byte{21}}}, nil
+			return []propertyResponse{{ServiceCode: 0x72, Data: []byte{21}}}, nil
 		}
 	}}
-	result := collectDevice(context.Background(), f, device{}, []byte{0xBB}, nil, true)
+	result := collectDevice(context.Background(), f, device{}, propertySelection{Detect: true, Include: []byte{0xBB}})
 	if !result.MapAvailable || len(result.Properties) != 4 || result.Properties["84"].Status != "error" || result.Properties["F6"].Status != "unavailable" || result.Properties["BB"].Status != "ok" {
 		t.Fatal(result)
 	}
 }
 func TestMetricsAndHTTP(t *testing.T) {
 	s := &state{}
-	s.replace([]collection{{Address: "192.0.2.1", EOJ: "013001", Timestamp: 123, Properties: map[string]property{
+	s.replace([]deviceCollection{{IPAddress: "192.0.2.1", ObjectCode: "013001", Timestamp: 123, Properties: map[string]propertyReading{
 		"BB": {Status: "ok", Value: "fb"}, "BE": {Status: "ok", Value: "7e"}, "84": {Status: "ok", Value: "fffe"}, "F6": {Status: "ok", Value: "abcd"}, "B3": {Status: "timeout"},
 	}}}, true)
 	h := s.handler()
@@ -183,7 +192,7 @@ func TestMetricsAndHTTP(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/properties", nil))
-	var rows []collection
+	var rows []deviceCollection
 	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil || len(rows) != 1 {
 		t.Fatal(rec.Body.String(), err)
 	}
@@ -210,7 +219,7 @@ func TestUDPRequestsAndResponseFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	c, err := newClient("127.0.0.1", "", 0, false, 100*time.Millisecond, 0)
+	c, err := newClient(clientOptions{BindAddress: "127.0.0.1", ResponseTimeout: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,12 +245,19 @@ func TestUDPRequestsAndResponseFiltering(t *testing.T) {
 		}
 		done <- nil
 	}()
-	replies, err := c.Get(context.Background(), device{Address: "127.0.0.1", EOJ: [3]byte{1, 0x30, 1}}, 0xBB, false)
-	if err != nil || len(replies) != 1 || !bytes.Equal(replies[0].Value, []byte{21}) {
-		t.Fatal(replies, err)
+	response, err := c.ReadProperty(context.Background(), device{IPAddress: "127.0.0.1", Object: objectCode{ClassGroup: 1, Class: 0x30, Instance: 1}}, propertyRoomTemperature)
+	if err != nil || !bytes.Equal(response.Data, []byte{21}) {
+		t.Fatal(response, err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	_, err = c.ReadProperty(context.Background(), device{
+		IPAddress: "127.0.0.1",
+		Object:    objectCode{ClassGroup: 1, Class: 0x30, Instance: 1},
+	}, propertyRoomTemperature)
+	if !errors.Is(err, errResponseTimeout) {
+		t.Fatalf("expected named timeout error, got %v", err)
 	}
 }
 func TestWaitCancellation(t *testing.T) {
