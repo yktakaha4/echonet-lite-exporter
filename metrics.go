@@ -1,0 +1,119 @@
+package main
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type measurement struct {
+	name, help string
+	value      float64
+}
+
+func decodeMeasurement(code string, raw []byte) (measurement, bool) {
+	var m measurement
+	if len(raw) == 1 {
+		b := raw[0]
+		switch code {
+		case "80":
+			if b != 0x30 && b != 0x31 {
+				return m, false
+			}
+			m = measurement{"operation", "Operation state (1 on, 0 off).", float64(0x31 - b)}
+		case "88":
+			if b != 0x41 && b != 0x42 {
+				return m, false
+			}
+			m = measurement{"fault", "Fault state (1 fault, 0 no fault).", float64(0x42 - b)}
+		case "B0":
+			if b < 0x40 || b > 0x45 {
+				return m, false
+			}
+			m = measurement{"operation_mode", "ECHONET Lite operation mode code.", float64(b)}
+		case "B3":
+			if b > 50 {
+				return m, false
+			}
+			m = measurement{"target_temperature_celsius", "Configured temperature in degrees Celsius.", float64(b)}
+		case "BB", "BE":
+			if b == 0x7E || b == 0x7F || b == 0x80 {
+				return m, false
+			}
+			if code == "BB" {
+				m = measurement{"room_temperature_celsius", "Room temperature in degrees Celsius.", float64(int8(b))}
+			} else {
+				m = measurement{"outdoor_temperature_celsius", "Outdoor temperature in degrees Celsius.", float64(int8(b))}
+			}
+		default:
+			return m, false
+		}
+	} else if code == "84" && len(raw) == 2 {
+		n := binary.BigEndian.Uint16(raw)
+		if n > 0xFFFD {
+			return m, false
+		}
+		m = measurement{"power_watts", "Measured instantaneous power in watts.", float64(n)}
+	} else if code == "85" && len(raw) == 4 {
+		n := binary.BigEndian.Uint32(raw)
+		if n > 999999999 {
+			return m, false
+		}
+		m = measurement{"energy_joules", "Cumulative measured energy in joules.", float64(n) * 3600}
+	} else {
+		return m, false
+	}
+	return m, true
+}
+func escapeLabel(value string) string {
+	return strings.NewReplacer("\\", "\\\\", "\n", "\\n", "\"", "\\\"").Replace(value)
+}
+func boolNumber(value bool) float64 {
+	if value {
+		return 1
+	}
+	return 0
+}
+func renderMetrics(devices []collection, last float64, success bool) string {
+	var out strings.Builder
+	emitted := map[string]bool{}
+	emit := func(name, help, labels string, value float64) {
+		name = "echonet_" + name
+		if !emitted[name] {
+			fmt.Fprintf(&out, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+			emitted[name] = true
+		}
+		fmt.Fprintf(&out, "%s%s %s\n", name, labels, strconv.FormatFloat(value, 'g', -1, 64))
+	}
+	emit("collection_success", "Whether the most recent collection cycle completed.", "", boolNumber(success))
+	emit("last_collection_timestamp_seconds", "Last completed collection cycle.", "", last)
+	emit("devices", "Number of devices in the latest collection.", "", float64(len(devices)))
+	for _, d := range devices {
+		labels := fmt.Sprintf("device=\"%s\",eoj=\"%s\"", escapeLabel(d.Address), escapeLabel(d.EOJ))
+		emit("property_map_available", "Whether the Get property map was readable.", "{"+labels+"}", boolNumber(d.MapAvailable))
+		emit("device_last_collection_timestamp_seconds", "Last collection of this device.", "{"+labels+"}", d.Timestamp)
+		codes := make([]string, 0, len(d.Properties))
+		for code := range d.Properties {
+			codes = append(codes, code)
+		}
+		sort.Strings(codes)
+		for _, code := range codes {
+			p := d.Properties[code]
+			emit("property_read_success", "Whether a property returned a nonempty Get response.", "{"+labels+",epc=\"0x"+escapeLabel(code)+"\"}", boolNumber(p.Status == "ok"))
+			if p.Status != "ok" {
+				continue
+			}
+			raw, err := hex.DecodeString(p.Value)
+			if err != nil {
+				continue
+			}
+			if m, ok := decodeMeasurement(code, raw); ok {
+				emit(m.name, m.help, "{"+labels+"}", m.value)
+			}
+		}
+	}
+	return out.String()
+}

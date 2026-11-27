@@ -1,2 +1,3 @@
 *
-!exporter.py
+!go.mod
+!*.go

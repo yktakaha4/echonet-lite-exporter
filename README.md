@@ -1,24 +1,26 @@
 # echonet-lite-exporter
 
 Read-only ECHONET Lite home air conditioner collector and Prometheus exporter.
-Runs as a single Python file with Python 3.11+ and no third-party dependencies.
+Written in Go using only the standard library. Builds into a single
+executable; no language runtime installation or third-party Go modules are needed. Go 1.26+ is required to build from source.
 No Kubernetes, vendor cloud, MQTT, or home-specific configuration is required.
 
 ## Run
 
 ```sh
-python3 exporter.py
+CGO_ENABLED=0 go build -o echonet-lite-exporter .
+./echonet-lite-exporter
 ```
 
 With no targets, discover air conditioners using the node instance list (EPC
-`0xD6`) over IPv4 multicast. Use `--interface LOCAL_IPV4` to select the local
+`0xD6`) over IPv4 multicast. Use `--interface LAN_INTERFACE` (interface name or local IPv4 address) to select the local
 LAN interface on a multi-interface host. UDP port 3610 must be available;
 requests and responses must be able to reach the LAN. Each discovery pass sends
 two queries to tolerate lost UDP responses. Discovery is repeated
 every 300 seconds. Explicit targets disable discovery:
 
 ```sh
-python3 exporter.py --target 192.0.2.10 --target 192.0.2.11/013001
+./echonet-lite-exporter --target 192.0.2.10 --target 192.0.2.11/013001
 ```
 
 These documentation addresses are placeholders. `--target` takes IPv4 and an
@@ -53,13 +55,13 @@ does not brute-force all EPCs. List and bitmap maps are both supported.
 
 ```sh
 # Detect all advertised properties, add the default major properties, omit identifiers.
-python3 exporter.py --exclude 0x83,0x8D
+./echonet-lite-exporter --exclude 0x83,0x8D
 # Collect exactly room temperature: no property-map request.
-python3 exporter.py --detect=false --include 0xBB
+./echonet-lite-exporter --detect=false --include 0xBB
 # Collect only advertised properties, with no extra includes.
-python3 exporter.py --include ''
+./echonet-lite-exporter --include ''
 # Keep detection, but replace the default includes with a custom additional set.
-python3 exporter.py --include 0xBB,0xBE --exclude 0xBE
+./echonet-lite-exporter --include 0xBB,0xBE --exclude 0xBE
 ```
 
 An explicit `--include` replaces the default include set, not detected properties.
@@ -75,7 +77,8 @@ also applies to explicitly included/default major properties.
 
 Queries use only Get (`0x62`); the exporter never changes appliance settings.
 Individual timeouts, negative responses, and socket errors do not stop the other
-properties. `--timeout` defaults to 1 second and `--request-delay` to 0.1 seconds.
+properties. `--timeout` defaults to `1s` and `--request-delay` to `100ms`. Duration flags
+accept Go duration strings such as `500ms`, `2s`, and `1m`.
 Collection is serial to avoid flooding appliances. The interval defaults to 60
 seconds; when a collection takes longer, the next cycle starts after completion,
 without overlapping. An unavailable device can still take roughly ten seconds per fallback
@@ -87,7 +90,7 @@ when necessary.
 - `http://127.0.0.1:9806/metrics`: Prometheus text exposition.
 - `http://127.0.0.1:9806/properties`: latest full raw collection as JSON, including
   unknown and manufacturer-specific properties, statuses, and collection times.
-- `python3 exporter.py --inspect`: discover and collect once, print the same JSON,
+- `./echonet-lite-exporter --inspect`: discover and collect once, print the same JSON,
   and exit. An empty JSON array means no air conditioners were discovered.
 
 All selected EPCs are read, and every attempted property has a
@@ -117,14 +120,14 @@ metadata. Do not commit real output or home IP addresses to a public repository.
 
 ```sh
 docker build -t echonet-lite-exporter .
-docker run --rm --network host echonet-lite-exporter --interface LOCAL_IPV4
+docker run --rm --network host echonet-lite-exporter --interface LAN_INTERFACE
 ```
 
 Host networking on Linux is the straightforward option for multicast discovery.
 Other container environments must provide working multicast/LAN access; ordinary
 HTTP port publishing alone is insufficient for discovery. Manual unicast targets
 can be used if the container network permits UDP requests and replies. Native
-Python execution is an alternative to container networking. Root is not required.
+binary execution is an alternative to container networking. Root is not required.
 The image binds HTTP on all interfaces by default; restrict network access.
 
 ## Prometheus
@@ -142,10 +145,11 @@ series; DHCP reservations are useful for stable history even with discovery.
 ## Development
 
 ```sh
-python3 -m unittest -v
+go test -race ./...
+go vet ./...
 ```
 
-The CI matrix covers Python 3.11–3.14 and builds the container. These checks use
+CI runs tests on Linux, macOS, and Windows and builds the container. These checks use
 simulated protocol responses; real LAN compatibility depends on the appliance
 and network. Protocol references: [ECHONET Lite specification](https://echonet.jp/spec_v114_lite/)
 and [device object definitions](https://echonet.jp/spec_object_r/).
