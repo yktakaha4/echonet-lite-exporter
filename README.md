@@ -75,6 +75,10 @@ The initial `0x9F` metadata request is outside the property filter when detectio
 is enabled; `--detect=false` disables that metadata request entirely. `--exclude`
 also applies to explicitly included/default major properties.
 
+Identity metadata is queried independently of property detection and value filters. Those responses, including failures, are reused when the same properties
+are selected for value collection; a property is read at most once per device
+per cycle.
+
 Queries use only Get (`0x62`); the exporter never changes appliance settings.
 Individual timeouts, negative responses, and socket errors do not stop the other
 properties. `--timeout` defaults to `1s` and `--request-delay` to `100ms`. Duration flags
@@ -139,8 +143,44 @@ scrape_configs:
       - targets: ['exporter-host:9806']
 ```
 
-Device labels use the current IPv4 address and EOJ. DHCP changes create new
-series; DHCP reservations are useful for stable history even with discovery.
+Measurement labels use a resolved device identity and object code, while IP
+addresses remain connection endpoints. Choose identity sources in priority order:
+
+```sh
+# Default: first usable source wins.
+./echonet-lite-exporter --identity-sources=identification_number,serial_number,ip_address
+# Require a device identifier; never silently use the IP address.
+./echonet-lite-exporter --identity-sources=identification_number,serial_number
+# Explicitly use the old address-based identity.
+./echonet-lite-exporter --identity-sources=ip_address
+```
+
+| Source | Identity |
+| --- | --- |
+| `identification_number` | EPC `0x83`, manufacturer-assigned 17-byte `0xFE` form; unset/random forms are ignored |
+| `serial_number` | EPC `0x8D`, scoped by manufacturer (`0x8A`) and product (`0x8C`); all three must be readable and valid |
+| `ip_address` | Current endpoint IPv4; history splits if DHCP changes it |
+
+Sources are attempted left to right, stopping at the first success. Unknown or
+empty source lists are rejected. `echonet_device_info{device,eoj,address,identity_source}`
+exposes the selected source and current address separately from measurements.
+If every configured source fails, the exporter retains raw collection output,
+reports `echonet_device_identity_available{address,eoj}=0`, and omits device
+measurement series rather than merging unidentified devices or inventing an IP
+fallback. The JSON `identity` object reports `source="unavailable"` in this case.
+
+Regular device metrics use `device` and `eoj` labels; per-property read success
+also uses `epc`. Current addresses and `identity_source` appear on `device_info`,
+and identity availability uses `address,eoj`. Prometheus adds `job` and `instance`
+for the scrape target (the exporter, not an air conditioner). Property values are
+samples or raw JSON data, not labels.
+
+With a consistent identifier, measurement series survive IP changes. Rediscovery
+updates endpoints; manually configured targets must be updated when their address
+changes. Switching the selected source changes the identity and creates new
+series. Identifier persistence across a factory reset or adapter replacement
+depends on the appliance. MAC addresses are not currently an identity source;
+remote neighbor-table access is not portable across networks and operating systems.
 
 ## Development
 

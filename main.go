@@ -18,16 +18,23 @@ import (
 )
 
 type config struct {
-	Targets                                            []device
+	Targets                                            []deviceEndpoint
 	Bind, Interface, Listen                            string
 	UDPPort, Port                                      int
 	Inspect                                            bool
-	Properties                                         propertySelection
+	Collection                                         collectionOptions
 	Interval, DiscoveryInterval, Timeout, RequestDelay time.Duration
 }
 
 func parseConfig(args []string, output io.Writer) (config, error) {
-	c := config{Properties: propertySelection{Include: append([]byte(nil), defaultInclude...)}}
+	c := config{
+		Collection: collectionOptions{
+			Properties: propertySelection{
+				Include: append([]byte(nil), defaultInclude...),
+			},
+			IdentitySources: append([]identitySource(nil), defaultIdentitySources...),
+		},
+	}
 	f := flag.NewFlagSet("echonet-lite-exporter", flag.ContinueOnError)
 	f.SetOutput(output)
 	f.Func("target", "IPv4[/EOJ]; repeatable; disables appliance discovery", func(s string) error {
@@ -40,21 +47,29 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	f.StringVar(&c.Bind, "bind", "0.0.0.0", "UDP bind IPv4 address")
 	f.StringVar(&c.Interface, "interface", "", "LAN interface name or local IPv4 address")
 	f.IntVar(&c.UDPPort, "udp-port", 3610, "UDP listening port")
-	f.BoolVar(&c.Properties.Detect, "detect", true, "detect properties from Get map (independent of appliance discovery)")
+	f.BoolVar(&c.Collection.Properties.Detect, "detect", true, "detect properties from Get map (independent of appliance discovery)")
 	f.Func("include", "hex EPCs added to detection; default 80,84,85,88,A0,B0,B3,BB,BE; empty disables includes", func(s string) error {
 		v, err := parseEPCs(s)
 		if err == nil {
-			c.Properties.Include = v
+			c.Collection.Properties.Include = v
 		}
 		return err
 	})
 	f.Func("exclude", "hex EPCs to exclude; always takes precedence", func(s string) error {
 		v, err := parseEPCs(s)
 		if err == nil {
-			c.Properties.Exclude = v
+			c.Collection.Properties.Exclude = v
 		}
 		return err
 	})
+	f.Func("identity-sources", "ordered identity sources; default identification_number,serial_number,ip_address", func(value string) error {
+		sources, err := parseIdentitySources(value)
+		if err == nil {
+			c.Collection.IdentitySources = sources
+		}
+		return err
+	})
+
 	f.DurationVar(&c.Interval, "interval", time.Minute, "collection interval")
 	f.DurationVar(&c.DiscoveryInterval, "discovery-interval", 5*time.Minute, "appliance discovery interval")
 	f.DurationVar(&c.Timeout, "timeout", time.Second, "per-request response timeout")
@@ -74,8 +89,8 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	if c.UDPPort < 0 || c.UDPPort > 65535 || c.Port < 0 || c.Port > 65535 {
 		return c, errors.New("ports must be in 0..65535")
 	}
-	unique := map[device]bool{}
-	targets := make([]device, 0, len(c.Targets))
+	unique := map[deviceEndpoint]bool{}
+	targets := make([]deviceEndpoint, 0, len(c.Targets))
 	for _, d := range c.Targets {
 		if !unique[d] {
 			unique[d] = true
@@ -148,7 +163,7 @@ func runWorker(ctx context.Context, c *client, cfg config, s *state) {
 				if ctx.Err() != nil {
 					return
 				}
-				fresh = append(fresh, collectDevice(ctx, c, d, cfg.Properties))
+				fresh = append(fresh, collectDevice(ctx, c, d, cfg.Collection))
 			}
 		}
 		if ctx.Err() != nil {
@@ -202,7 +217,7 @@ func run(ctx context.Context, args []string, output, errOutput io.Writer) error 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			result = append(result, collectDevice(ctx, c, d, cfg.Properties))
+			result = append(result, collectDevice(ctx, c, d, cfg.Collection))
 		}
 		enc := json.NewEncoder(output)
 		enc.SetIndent("", "  ")

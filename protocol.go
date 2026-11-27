@@ -18,6 +18,10 @@ const (
 	serviceGetResponse         byte = 0x72
 	serviceGetUnavailable      byte = 0x52
 	propertyOperationStatus    byte = 0x80
+	propertyIdentifier         byte = 0x83
+	propertyManufacturerCode   byte = 0x8A
+	propertyProductCode        byte = 0x8C
+	propertySerialNumber       byte = 0x8D
 	propertyPower              byte = 0x84
 	propertyEnergy             byte = 0x85
 	propertyFaultStatus        byte = 0x88
@@ -54,13 +58,13 @@ func (object objectCode) IsAirConditioner() bool {
 	return object.ClassGroup == 0x01 && object.Class == 0x30 && object.Instance != 0
 }
 
-type device struct {
+type deviceEndpoint struct {
 	IPAddress string
 	Object    objectCode
 }
 
 type propertyResponse struct {
-	Device      device
+	Device      deviceEndpoint
 	ServiceCode byte
 	Data        []byte
 }
@@ -199,9 +203,9 @@ func parseFrame(raw []byte) (frame, error) {
 	}
 	return f, nil
 }
-func parseTarget(value string) (device, error) {
+func parseTarget(value string) (deviceEndpoint, error) {
 	parts := strings.Split(value, "/")
-	d := device{IPAddress: parts[0], Object: objectCode{ClassGroup: 0x01, Class: 0x30, Instance: 0x01}}
+	d := deviceEndpoint{IPAddress: parts[0], Object: objectCode{ClassGroup: 0x01, Class: 0x30, Instance: 0x01}}
 	if ip := net.ParseIP(d.IPAddress); ip == nil || ip.To4() == nil {
 		return d, errors.New("target must be IPv4[/013001]")
 	}
@@ -286,16 +290,20 @@ func newClient(options clientOptions) (*client, error) {
 			return nil, err
 		}
 	}
-	return &client{conn: connection, responseTimeout: options.ResponseTimeout, requestDelay: options.RequestDelay}, nil
+	return &client{
+		conn:            connection,
+		responseTimeout: options.ResponseTimeout,
+		requestDelay:    options.RequestDelay,
+	}, nil
 }
 
 type propertyQuery struct {
-	Device                   device
+	Device                   deviceEndpoint
 	PropertyCode             byte
 	WaitForMultipleResponses bool
 }
 
-func (c *client) ReadProperty(ctx context.Context, target device, propertyCode byte) (propertyResponse, error) {
+func (c *client) ReadProperty(ctx context.Context, target deviceEndpoint, propertyCode byte) (propertyResponse, error) {
 	responses, err := c.exchange(ctx, propertyQuery{Device: target, PropertyCode: propertyCode})
 	if err != nil {
 		return propertyResponse{}, err
@@ -368,17 +376,17 @@ func (c *client) exchange(ctx context.Context, query propertyQuery) ([]propertyR
 		} else if peer.IP.String() != query.Device.IPAddress || f.SourceObject != query.Device.Object {
 			continue
 		}
-		results = append(results, propertyResponse{Device: device{IPAddress: peer.IP.String(), Object: f.SourceObject}, ServiceCode: f.ServiceCode, Data: value})
+		results = append(results, propertyResponse{Device: deviceEndpoint{IPAddress: peer.IP.String(), Object: f.SourceObject}, ServiceCode: f.ServiceCode, Data: value})
 		if !query.WaitForMultipleResponses {
 			return results, nil
 		}
 	}
 }
-func (c *client) DiscoverAirConditioners(ctx context.Context) ([]device, error) {
-	found := map[device]bool{}
+func (c *client) DiscoverAirConditioners(ctx context.Context) ([]deviceEndpoint, error) {
+	found := map[deviceEndpoint]bool{}
 	for attempt := 0; attempt < 2; attempt++ {
 		replies, err := c.exchange(ctx, propertyQuery{
-			Device:                   device{IPAddress: multicast.String(), Object: nodeProfileObject},
+			Device:                   deviceEndpoint{IPAddress: multicast.String(), Object: nodeProfileObject},
 			PropertyCode:             propertyInstanceList,
 			WaitForMultipleResponses: true,
 		})
@@ -392,12 +400,12 @@ func (c *client) DiscoverAirConditioners(ctx context.Context) ([]device, error) 
 			for offset := 1; offset < len(r.Data); offset += 3 {
 				object := objectCode{ClassGroup: r.Data[offset], Class: r.Data[offset+1], Instance: r.Data[offset+2]}
 				if object.IsAirConditioner() {
-					found[device{IPAddress: r.Device.IPAddress, Object: object}] = true
+					found[deviceEndpoint{IPAddress: r.Device.IPAddress, Object: object}] = true
 				}
 			}
 		}
 	}
-	result := make([]device, 0, len(found))
+	result := make([]deviceEndpoint, 0, len(found))
 	for d := range found {
 		result = append(result, d)
 	}
@@ -414,7 +422,126 @@ type propertyReading struct {
 	Status string `json:"status"`
 	Value  string `json:"value"`
 }
+type deviceIdentity struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+}
+
+type identitySource string
+
+const (
+	identityIdentificationNumber identitySource = "identification_number"
+	identitySerialNumber         identitySource = "serial_number"
+	identityIPAddress            identitySource = "ip_address"
+)
+
+var defaultIdentitySources = []identitySource{
+	identityIdentificationNumber, identitySerialNumber, identityIPAddress,
+}
+
+type collectionOptions struct {
+	Properties      propertySelection
+	IdentitySources []identitySource
+}
+
+func parseIdentitySources(value string) ([]identitySource, error) {
+	var sources []identitySource
+	seen := map[identitySource]bool{}
+	for _, name := range strings.Split(value, ",") {
+		source := identitySource(strings.ToLower(strings.TrimSpace(name)))
+		switch source {
+		case identityIdentificationNumber, identitySerialNumber, identityIPAddress:
+		default:
+			return nil, fmt.Errorf("unknown identity source %q; use identification_number, serial_number, or ip_address", name)
+		}
+		if !seen[source] {
+			sources = append(sources, source)
+			seen[source] = true
+		}
+	}
+	return sources, nil
+}
+
+type propertyReadResult struct {
+	Response propertyResponse
+	Err      error
+}
+
+// Identity sources and selected measurements may require the same properties.
+// Keep each response, including failures, for this device's collection only.
+type devicePropertyReader struct {
+	source   propertyReader
+	endpoint deviceEndpoint
+	results  map[byte]propertyReadResult
+}
+
+func (reader *devicePropertyReader) Read(ctx context.Context, propertyCode byte) (propertyResponse, error) {
+	if result, found := reader.results[propertyCode]; found {
+		return result.Response, result.Err
+	}
+	response, err := reader.source.ReadProperty(ctx, reader.endpoint, propertyCode)
+	if reader.results == nil {
+		reader.results = map[byte]propertyReadResult{}
+	}
+	reader.results[propertyCode] = propertyReadResult{Response: response, Err: err}
+	return response, err
+}
+
+func readIdentityASCII(ctx context.Context, reader *devicePropertyReader, propertyCode byte) string {
+	response, err := reader.Read(ctx, propertyCode)
+	if err != nil || response.ServiceCode != serviceGetResponse || len(response.Data) != 12 {
+		return ""
+	}
+	value := strings.Trim(string(response.Data), "\x00 ")
+	for _, character := range value {
+		if character < 0x20 || character > 0x7E {
+			return ""
+		}
+	}
+	return value
+}
+
+func resolveDeviceIdentity(ctx context.Context, reader *devicePropertyReader, sources []identitySource) deviceIdentity {
+	for _, source := range sources {
+		if ctx.Err() != nil {
+			break
+		}
+		switch source {
+		case identityIdentificationNumber:
+			response, err := reader.Read(ctx, propertyIdentifier)
+			// The manufacturer-assigned form can identify an object across IP
+			// changes. Unset and random-number forms are unsuitable here.
+			if err == nil && response.ServiceCode == serviceGetResponse && len(response.Data) == 17 && response.Data[0] == 0xFE {
+				return deviceIdentity{ID: hex.EncodeToString(response.Data), Source: string(source)}
+			}
+		case identitySerialNumber:
+			serial := readIdentityASCII(ctx, reader, propertySerialNumber)
+			if serial == "" {
+				continue
+			}
+			manufacturer, err := reader.Read(ctx, propertyManufacturerCode)
+			if err != nil || manufacturer.ServiceCode != serviceGetResponse || len(manufacturer.Data) != 3 {
+				continue
+			}
+			product := readIdentityASCII(ctx, reader, propertyProductCode)
+			if product == "" {
+				continue
+			}
+			// Serial numbers are scoped by manufacturer and product, not
+			// assumed globally unique across arbitrary appliances.
+			identifier := fmt.Sprintf("serial:%x:%x:%x", manufacturer.Data, product, serial)
+			return deviceIdentity{ID: identifier, Source: string(source)}
+		case identityIPAddress:
+			if reader.endpoint.IPAddress != "" {
+				return deviceIdentity{ID: reader.endpoint.IPAddress, Source: string(source)}
+			}
+		}
+	}
+	return deviceIdentity{Source: "unavailable"}
+}
+
 type deviceCollection struct {
+	Identity     deviceIdentity             `json:"identity"`
 	IPAddress    string                     `json:"address"`
 	ObjectCode   string                     `json:"eoj"`
 	MapAvailable bool                       `json:"map_available"`
@@ -422,18 +549,22 @@ type deviceCollection struct {
 	Timestamp    float64                    `json:"timestamp"`
 }
 type propertyReader interface {
-	ReadProperty(ctx context.Context, target device, propertyCode byte) (propertyResponse, error)
+	ReadProperty(ctx context.Context, target deviceEndpoint, propertyCode byte) (propertyResponse, error)
 }
 
-func collectDevice(ctx context.Context, reader propertyReader, target device, selection propertySelection) deviceCollection {
+func collectDevice(ctx context.Context, source propertyReader, target deviceEndpoint, options collectionOptions) deviceCollection {
+	reader := &devicePropertyReader{source: source, endpoint: target}
+	identity := resolveDeviceIdentity(ctx, reader, options.IdentitySources)
+	selection := options.Properties
 	var detectedProperties []byte
 	if selection.Detect {
-		response, err := reader.ReadProperty(ctx, target, propertyGetMap)
+		response, err := reader.Read(ctx, propertyGetMap)
 		if err == nil && response.ServiceCode == serviceGetResponse {
 			detectedProperties, _ = decodePropertyMap(response.Data)
 		}
 	}
 	result := deviceCollection{
+		Identity:     identity,
 		IPAddress:    target.IPAddress,
 		ObjectCode:   hex.EncodeToString(target.Object.Bytes()),
 		MapAvailable: detectedProperties != nil,
@@ -443,7 +574,7 @@ func collectDevice(ctx context.Context, reader propertyReader, target device, se
 		if ctx.Err() != nil {
 			break
 		}
-		response, err := reader.ReadProperty(ctx, target, propertyCode)
+		response, err := reader.Read(ctx, propertyCode)
 		reading := propertyReading{Status: "unavailable"}
 		switch {
 		case errors.Is(err, errResponseTimeout):
