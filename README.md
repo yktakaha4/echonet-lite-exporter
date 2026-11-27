@@ -162,12 +162,12 @@ addresses remain connection endpoints. Choose identity sources in priority order
 | `ip_address` | Current endpoint IPv4; history splits if DHCP changes it |
 
 Sources are attempted left to right, stopping at the first success. Unknown or
-empty source lists are rejected. `echonet_device_info{device,eoj,address}` exposes the current address separately
-from measurements. The selected source is available in the JSON `identity` object.
+empty source lists are rejected. `echonet_device_info{device,eoj,address}` exposes
+the current address separately from measurements.
 If every configured source fails, the exporter retains raw collection output,
 reports `echonet_device_identity_available{address,eoj}=0`, and omits device
 measurement series rather than merging unidentified devices or inventing an IP
-fallback. The JSON `identity` object reports `source="unavailable"` in this case.
+fallback. The JSON `identity.id` is empty in this case.
 
 Regular device metrics use `device` and `eoj` labels; per-property read success
 also uses `epc`. Current addresses appear on `device_info`,

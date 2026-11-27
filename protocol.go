@@ -423,8 +423,7 @@ type propertyReading struct {
 	Value  string `json:"value"`
 }
 type deviceIdentity struct {
-	ID     string `json:"id"`
-	Source string `json:"source"`
+	ID string `json:"id"`
 }
 
 type identitySource string
@@ -512,7 +511,7 @@ func resolveDeviceIdentity(ctx context.Context, reader *devicePropertyReader, so
 			// The manufacturer-assigned form can identify an object across IP
 			// changes. Unset and random-number forms are unsuitable here.
 			if err == nil && response.ServiceCode == serviceGetResponse && len(response.Data) == 17 && response.Data[0] == 0xFE {
-				return deviceIdentity{ID: hex.EncodeToString(response.Data), Source: string(source)}
+				return deviceIdentity{ID: hex.EncodeToString(response.Data)}
 			}
 		case identitySerialNumber:
 			serial := readIdentityASCII(ctx, reader, propertySerialNumber)
@@ -530,14 +529,14 @@ func resolveDeviceIdentity(ctx context.Context, reader *devicePropertyReader, so
 			// Serial numbers are scoped by manufacturer and product, not
 			// assumed globally unique across arbitrary appliances.
 			identifier := fmt.Sprintf("serial:%x:%x:%x", manufacturer.Data, product, serial)
-			return deviceIdentity{ID: identifier, Source: string(source)}
+			return deviceIdentity{ID: identifier}
 		case identityIPAddress:
 			if reader.endpoint.IPAddress != "" {
-				return deviceIdentity{ID: reader.endpoint.IPAddress, Source: string(source)}
+				return deviceIdentity{ID: reader.endpoint.IPAddress}
 			}
 		}
 	}
-	return deviceIdentity{Source: "unavailable"}
+	return deviceIdentity{}
 }
 
 type deviceCollection struct {

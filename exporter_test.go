@@ -173,7 +173,7 @@ func TestDetectedUnionAndPropertyFailures(t *testing.T) {
 }
 func TestMetricsAndHTTP(t *testing.T) {
 	s := &state{}
-	s.replace([]deviceCollection{{Identity: deviceIdentity{ID: "192.0.2.1", Source: "ip_address"}, IPAddress: "192.0.2.1", ObjectCode: "013001", Timestamp: 123, Properties: map[string]propertyReading{
+	s.replace([]deviceCollection{{Identity: deviceIdentity{ID: "192.0.2.1"}, IPAddress: "192.0.2.1", ObjectCode: "013001", Timestamp: 123, Properties: map[string]propertyReading{
 		"BB": {Status: "ok", Value: "fb"}, "BE": {Status: "ok", Value: "7e"}, "84": {Status: "ok", Value: "fffe"}, "F6": {Status: "ok", Value: "abcd"}, "B3": {Status: "timeout"},
 	}}}, true)
 	h := s.handler()
@@ -276,12 +276,12 @@ func TestIdentitySourcePriority(t *testing.T) {
 	reader := &fakePropertyReader{answer: successfulIdentifier}
 	endpoint := deviceEndpoint{IPAddress: "192.0.2.10"}
 	identity := resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader, endpoint: endpoint}, defaultIdentitySources)
-	if identity.Source != "identification_number" || !reflect.DeepEqual(reader.calls, []byte{propertyIdentifier}) {
+	if identity.ID != hex.EncodeToString(identifier) || !reflect.DeepEqual(reader.calls, []byte{propertyIdentifier}) {
 		t.Fatal(identity, reader.calls)
 	}
 	reader.calls = nil
 	identity = resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader, endpoint: endpoint}, []identitySource{identityIPAddress, identityIdentificationNumber})
-	if identity.Source != "ip_address" || len(reader.calls) != 0 {
+	if identity.ID != endpoint.IPAddress || len(reader.calls) != 0 {
 		t.Fatal(identity, reader.calls)
 	}
 }
@@ -292,7 +292,7 @@ func TestIdentitySurvivesIPAddressChanges(t *testing.T) {
 	}}
 	first := resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader, endpoint: deviceEndpoint{IPAddress: "192.0.2.10"}}, defaultIdentitySources)
 	second := resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader, endpoint: deviceEndpoint{IPAddress: "192.0.2.11"}}, defaultIdentitySources)
-	if first != second || first.Source != "identification_number" {
+	if first != second || first.ID != "fe0000010102030405060708090a0b0c0d" {
 		t.Fatal(first, second)
 	}
 	before := renderMetrics([]deviceCollection{{Identity: first, IPAddress: "192.0.2.10", ObjectCode: "013001", Properties: map[string]propertyReading{"BB": {Status: "ok", Value: "15"}}}}, 123, true)
@@ -329,7 +329,7 @@ func TestSerialNumberFallback(t *testing.T) {
 		return []propertyResponse{{ServiceCode: serviceGetResponse, Data: data}}, nil
 	}}
 	identity := resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader}, defaultIdentitySources)
-	if identity.Source != "serial_number" || !strings.HasPrefix(identity.ID, "serial:000001:") {
+	if !strings.HasPrefix(identity.ID, "serial:000001:") {
 		t.Fatal(identity)
 	}
 	if !reflect.DeepEqual(reader.calls, []byte{propertyIdentifier, propertySerialNumber, propertyManufacturerCode, propertyProductCode}) {
@@ -344,15 +344,15 @@ func TestIdentityFallbackMustBeConfigured(t *testing.T) {
 		}}
 		endpoint := deviceEndpoint{IPAddress: "192.0.2.10"}
 		identity := resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader, endpoint: endpoint}, defaultIdentitySources)
-		if identity.ID != endpoint.IPAddress || identity.Source != "ip_address" {
+		if identity.ID != endpoint.IPAddress {
 			t.Fatal(identity)
 		}
 		identity = resolveDeviceIdentity(context.Background(), &devicePropertyReader{source: reader, endpoint: endpoint}, []identitySource{identityIdentificationNumber})
-		if identity.ID != "" || identity.Source != "unavailable" {
+		if identity.ID != "" {
 			t.Fatal(identity)
 		}
 	}
-	body := renderMetrics([]deviceCollection{{IPAddress: "192.0.2.10", ObjectCode: "013001", Identity: deviceIdentity{Source: "unavailable"}, Properties: map[string]propertyReading{"BB": {Status: "ok", Value: "15"}}}}, 123, true)
+	body := renderMetrics([]deviceCollection{{IPAddress: "192.0.2.10", ObjectCode: "013001", Identity: deviceIdentity{}, Properties: map[string]propertyReading{"BB": {Status: "ok", Value: "15"}}}}, 123, true)
 	if strings.Contains(body, "echonet_room_temperature_celsius{") || !strings.Contains(body, `echonet_device_identity_available{address="192.0.2.10",eoj="013001"} 0`) {
 		t.Fatal(body)
 	}
@@ -377,7 +377,7 @@ func TestIdentityPropertiesAreReadOnce(t *testing.T) {
 	result := collectDevice(context.Background(), reader, deviceEndpoint{}, collectionOptions{
 		Properties: propertySelection{Include: []byte{propertyIdentifier}}, IdentitySources: defaultIdentitySources,
 	})
-	if !reflect.DeepEqual(reader.calls, []byte{propertyIdentifier}) || result.Identity.Source != "identification_number" || result.Properties["83"].Status != "ok" {
+	if !reflect.DeepEqual(reader.calls, []byte{propertyIdentifier}) || result.Identity.ID != "fe0000010102030405060708090a0b0c0d" || result.Properties["83"].Status != "ok" {
 		t.Fatal(reader.calls, result)
 	}
 }
