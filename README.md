@@ -1,15 +1,13 @@
 # echonet-lite-exporter
 
-A read-only Prometheus exporter for ECHONET Lite home air conditioners.
+A simple, read-only Prometheus exporter for ECHONET Lite home air conditioners.
 
-- **Follows DHCP address changes.** Periodically rediscovers devices on the LAN.
-  Stable device identifiers keep measurement history together when IPs change.
-- **Zero external dependencies.** Written entirely with the Go standard library
-  and built into a single executable.
-- **Focused on metrics.** Collects appliance state, temperatures, power, and
+- **Single executable, zero external dependencies.** Uses only the Go standard
+  library.
+- **DHCP-friendly discovery.** Periodically rediscovers devices on the LAN.
+  Stable device IDs keep measurement history together across IP changes.
+- **Focused on monitoring.** Collects appliance state, temperatures, power, and
   energy without changing appliance settings.
-- **Configurable collection.** Detects readable properties, applies include and
-  exclude filters, and tries device identity sources in your chosen order.
 
 History continuity requires a stable device identifier. Falling back to IP-based
 identity creates new series when the address changes.
