@@ -1,4 +1,4 @@
-name: Test and publish
+name: Verify and publish
 on: [push, pull_request]
 permissions:
   contents: read
