@@ -96,7 +96,13 @@ scrape_configs:
 
 Scrapes use the latest snapshot and do not trigger appliance requests. Measurements
 use `device` and `eoj` labels; the current IP is exposed separately on
-`echonet_device_info`. Unknown properties remain available in JSON.
+`echonet_device_info`. This info metric also carries `installation_location` (a
+lowercase, two-digit hex code from EPC 0x81) and `product_code` (printable ASCII
+from EPC 0x8C, without trailing NUL/space padding). Missing, failed or invalid
+metadata reads produce empty labels. Location codes with bit 7 set are user-defined;
+room names should be assigned by the consumer, not inferred by the exporter.
+These labels use already selected properties and do not trigger extra reads or
+change measurement labels. Unknown properties remain available in JSON.
 `echonet_collection_success` is 1 when at least one device is identified and all
 selected reads succeed without a discovery error. Failed reads omit their old
 measurements and include their cause in JSON and stderr logs.

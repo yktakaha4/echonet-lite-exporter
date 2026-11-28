@@ -457,3 +457,33 @@ func TestAirConditionerInstanceRange(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, location, product, status, wantLocation, wantProduct string
+	}{
+		{"living room", "08", "41432d313233000000000000", "ok", "08", "AC-123"},
+		{"free definition", "80", "41432d3435362020", "ok", "80", "AC-456"},
+		{"missing", "", "", "", "", ""},
+		{"failed read", "08", "4143", "timeout", "", ""},
+		{"bad hex", "zz", "zz", "ok", "", ""},
+		{"invalid length", "0800", "41414141414141414141414141", "ok", "", ""},
+		{"non printable", "00", "41430042", "ok", "00", ""},
+		{"non ASCII", "ff", "ff", "ok", "ff", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			properties := map[string]propertyReading{
+				"81": {Status: tc.status, Value: tc.location},
+				"8C": {Status: tc.status, Value: tc.product},
+			}
+			location, product := deviceMetadata(properties)
+			if location != tc.wantLocation || product != tc.wantProduct {
+				t.Fatalf("metadata = %q, %q; want %q, %q", location, product, tc.wantLocation, tc.wantProduct)
+			}
+			body := renderMetrics([]deviceCollection{{Identity: deviceIdentity{ID: "ac1"}, ObjectCode: "013001", Properties: properties}}, 123, true)
+			if !strings.Contains(body, "installation_location=\""+tc.wantLocation+"\",product_code=\""+tc.wantProduct+"\"}") {
+				t.Fatalf("missing metadata labels: %s", body)
+			}
+		})
+	}
+}

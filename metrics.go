@@ -81,6 +81,27 @@ func decodeMeasurement(code string, raw []byte) (measurement, bool) {
 func escapeLabel(value string) string {
 	return strings.NewReplacer("\\", "\\\\", "\n", "\\n", "\"", "\\\"").Replace(value)
 }
+
+// Metadata is optional and comes only from successfully collected properties.
+func deviceMetadata(properties map[string]propertyReading) (location, product string) {
+	if p := properties["81"]; p.Status == "ok" {
+		if raw, err := hex.DecodeString(p.Value); err == nil && len(raw) == 1 {
+			location = fmt.Sprintf("%02x", raw[0])
+		}
+	}
+	if p := properties["8C"]; p.Status == "ok" {
+		if raw, err := hex.DecodeString(p.Value); err == nil && len(raw) <= 12 {
+			product = strings.TrimRight(string(raw), "\x00 ")
+			for _, b := range []byte(product) {
+				if b < 0x20 || b > 0x7e {
+					product = ""
+					break
+				}
+			}
+		}
+	}
+	return location, product
+}
 func boolNumber(value bool) float64 {
 	if value {
 		return 1
@@ -109,8 +130,9 @@ func renderMetrics(devices []deviceCollection, last float64, success bool) strin
 			continue
 		}
 		labels := fmt.Sprintf("device=\"%s\",eoj=\"%s\"", escapeLabel(identity.ID), escapeLabel(d.ObjectCode))
-		infoLabels := fmt.Sprintf("{%s,address=\"%s\"}", labels, escapeLabel(d.IPAddress))
-		emit("device_info", "Device identity and current network address.", infoLabels, 1)
+		location, product := deviceMetadata(d.Properties)
+		infoLabels := fmt.Sprintf("{%s,address=\"%s\",installation_location=\"%s\",product_code=\"%s\"}", labels, escapeLabel(d.IPAddress), escapeLabel(location), escapeLabel(product))
+		emit("device_info", "Device identity, current network address and optional installation metadata.", infoLabels, 1)
 		emit("device_collection_success", "Whether this device had an identity and all selected property reads succeeded.", "{"+labels+"}", boolNumber(d.Successful()))
 		emit("property_map_available", "Whether the Get property map was readable.", "{"+labels+"}", boolNumber(d.MapAvailable))
 		emit("device_last_collection_timestamp_seconds", "Last collection of this device.", "{"+labels+"}", d.Timestamp)
