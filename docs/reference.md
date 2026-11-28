@@ -118,6 +118,21 @@ choice to omit appliance setting changes. See Part 2, sections 4.2, 4.3.1,
 and 6.11.1, and AIF section 2.1. It also omits IPv6 and TCP. Interoperability
 checks here cover polling and discovery, not full protocol conformance.
 
+
+## Container publication
+
+The `Test and publish` workflow builds and starts each architecture on a native
+runner. It publishes those exact images under full commit-SHA tags and combines
+them into a multi-platform index; publication does not rebuild the images. PRs
+and other branches run the checks without registry credentials or publication.
+The workflow uses its repository-scoped `GITHUB_TOKEN`, not a separate PAT.
+
+New GHCR packages are private initially. After the first successful publication,
+a repository owner must change the package visibility to **Public** in its
+package settings before anonymous pulls work. Verify an unauthenticated pull
+before using the image on another host. See [GitHub's container registry
+instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
 [el-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/ECHONET_lite_V1_14_jp/ECHONET-Lite_Ver.1.14%2802%29.pdf
 [object-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/Release/Release_R/Appendix_Release_R_r4.pdf
 [ac-aif]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/AIF/ac/ac_aif_ver1.10.pdf

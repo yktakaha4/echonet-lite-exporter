@@ -73,9 +73,13 @@ extend a collection beyond `--interval`.
 ## Container
 
 ```sh
-docker build -t echonet-lite-exporter .
-docker run --rm --network host echonet-lite-exporter --interface LAN_INTERFACE
+docker run --rm --network host ghcr.io/yktakaha4/echonet-lite-exporter:COMMIT_SHA --interface LAN_INTERFACE
 ```
+
+Images for `linux/amd64` and `linux/arm64` are published after main-branch tests
+succeed. Replace `COMMIT_SHA` with the full SHA of a successfully published commit;
+pin the image digest in deployments. To build locally, run
+`docker build -t echonet-lite-exporter .`.
 
 Linux host networking provides LAN access for multicast discovery. Other networks
 must support the required UDP traffic; HTTP port publishing alone is insufficient.
@@ -119,7 +123,9 @@ go test -race ./...
 go vet ./...
 ```
 
-CI tests Linux, macOS, Windows, and the container build.
+CI tests Linux, macOS, Windows, and both container architectures. Publication
+runs only for pushes to `main`, after all tests and image checks succeed.
+See [first-time package setup](docs/reference.md#container-publication).
 
 [el-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/ECHONET_lite_V1_14_jp/ECHONET-Lite_Ver.1.14%2802%29.pdf
 [object-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/Release/Release_R/Appendix_Release_R_r4.pdf
