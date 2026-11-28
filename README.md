@@ -97,7 +97,9 @@ scrape_configs:
 Scrapes use the latest snapshot and do not trigger appliance requests. Measurements
 use `device` and `eoj` labels; the current IP is exposed separately on
 `echonet_device_info`. Unknown properties remain available in JSON.
-See [metrics, errors, device identity, and protocol details](docs/reference.md).
+`echonet_collection_success` is 1 when at least one device is identified and all
+selected reads succeed without a discovery error. Failed reads omit their old
+measurements and include their cause in JSON and stderr logs.
 
 HTTP has no authentication or TLS; expose it only on a trusted network. Raw JSON
 can contain device identifiers and installation metadata.
@@ -113,8 +115,9 @@ can contain device identifiers and installation metadata.
   section 2.4.2, table 2-5: the default response timeout of at least 20 seconds.
 
 The exporter supports IPv4 UDP polling of home air conditioners. It does not
-implement a complete ECHONET Lite node and is not ECHONET Lite / AIF certified;
-see [protocol scope](docs/reference.md#protocol-scope) for unsupported functions.
+implement a complete ECHONET Lite node and is not ECHONET Lite / AIF certified.
+It omits incoming Get handling, its own node/controller properties, startup
+notifications, unsolicited notification handling, setting changes, IPv6, and TCP.
 
 ## Development
 
@@ -125,7 +128,8 @@ go vet ./...
 
 CI tests Linux, macOS, Windows, and both container architectures. Publication
 runs only for pushes to `main`, after all tests and image checks succeed.
-See [first-time package setup](docs/reference.md#container-publication).
+New GHCR packages initially default to private; maintainers must set package
+visibility to Public before anonymous pulls work.
 
 [el-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/ECHONET_lite_V1_14_jp/ECHONET-Lite_Ver.1.14%2802%29.pdf
 [object-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/Release/Release_R/Appendix_Release_R_r4.pdf
