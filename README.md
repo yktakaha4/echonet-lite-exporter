@@ -73,12 +73,12 @@ extend a collection beyond `--interval`.
 ## Container
 
 ```sh
-docker run --rm --network host ghcr.io/yktakaha4/echonet-lite-exporter:COMMIT_SHA --interface LAN_INTERFACE
+docker run --rm --network host ghcr.io/yktakaha4/echonet-lite-exporter:1.0.0 --interface LAN_INTERFACE
 ```
 
 Images for `linux/amd64` and `linux/arm64` are published after main-branch tests
-succeed. Replace `COMMIT_SHA` with the full SHA of a successfully published commit;
-pin the image digest in deployments. To build locally, run
+succeed. Releases use semantic version tags such as `1.0.0`; full commit SHA tags
+are also available for each main-branch build. Pin the image digest in deployments. To build locally, run
 `docker build -t echonet-lite-exporter .`.
 
 Linux host networking provides LAN access for multicast discovery. Other networks
@@ -134,6 +134,15 @@ go vet ./...
 
 CI tests Linux, macOS, Windows, and both container architectures. Publication
 runs only for pushes to `main`, after all tests and image checks succeed.
+To release, update `VERSION` to a new stable semantic version (for example,
+`1.0.1`) in a pull request and merge it into `main`. After tests and container
+checks pass, CI publishes the versioned multi-platform image and creates a
+GitHub Release with a matching `v`-prefixed Git tag and generated release notes.
+Start versioning at `1.0.0`; use patch versions for fixes, minor versions for
+backward-compatible additions, and major versions for breaking changes.
+Merges without a `VERSION` change publish only the commit SHA image.
+Existing release tags cannot be reused for another commit.
+
 New GHCR packages initially default to private; maintainers must set package
 visibility to Public before anonymous pulls work.
 
