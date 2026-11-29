@@ -78,7 +78,8 @@ docker run --rm --network host ghcr.io/yktakaha4/echonet-lite-exporter:1.0.0 --i
 
 Images for `linux/amd64` and `linux/arm64` are published after main-branch tests
 succeed. Releases use semantic version tags such as `1.0.0`; full commit SHA tags
-are also available for each main-branch build. Pin the image digest in deployments. To build locally, run
+are also available for each main-branch build. Pin the image digest in deployments.
+To build locally, run
 `docker build -t echonet-lite-exporter .`.
 
 Linux host networking provides LAN access for multicast discovery. Other networks
