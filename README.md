@@ -150,3 +150,20 @@ visibility to Public before anonymous pulls work.
 [el-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/ECHONET_lite_V1_14_jp/ECHONET-Lite_Ver.1.14%2802%29.pdf
 [object-spec]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/Release/Release_R/Appendix_Release_R_r4.pdf
 [ac-aif]: https://echonet.jp/wp/wp-content/uploads/pdf/General/Standard/AIF/ac/ac_aif_ver1.10.pdf
+
+## Dependency updates
+
+The official [Mend Renovate App](https://github.com/apps/renovate) updates Go,
+Docker, and GitHub Actions. Install it for this repository and enable Dependency
+Updates and Automated PRs, with Silent mode off in the Mend portal.
+[`.github/renovate.json5`](.github/renovate.json5) schedules new PRs before
+09:00 JST on Mondays. Renovate squash-merges major/minor/patch updates after
+seven days from release, successful CI, and rebasing onto the current main.
+Digest-only updates require manual review. Set the package rule's `automerge`
+to `false` to stop automatic merging. No custom App, private key, or merge workflow is needed.
+
+Go and Dockerfile updates also bump `VERSION` by one patch using Renovate's
+`bumpVersions`, so merging them runs the existing release workflow. Review
+compatibility changes against the version policy in `AGENTS.md` and adjust the
+release version if needed. Actions-only updates leave `VERSION` unchanged.
+This Renovate setup change itself does not change `VERSION` or the runtime.

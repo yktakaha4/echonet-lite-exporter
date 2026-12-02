@@ -1,0 +1,18 @@
+name: Renovate configuration
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    name: Validate Renovate configuration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npx --yes --package=renovate@45.5.0 renovate-config-validator --strict --no-global .github/renovate.json5
