@@ -153,17 +153,27 @@ visibility to Public before anonymous pulls work.
 
 ## Dependency updates
 
-The official [Mend Renovate App](https://github.com/apps/renovate) updates Go,
-Docker, and GitHub Actions. Install it for this repository and enable Dependency
+Dependency updates are temporarily paused. All packages are disabled by the last
+package rule in [`.github/renovate.json5`](.github/renovate.json5). Existing PRs
+and branches are retained with `pruneStaleBranches: false`; vulnerability update
+PRs are also paused. GitHub vulnerability alerts remain unchanged. To resume,
+remove the last pause rule, restore `vulnerabilityAlerts.enabled: true`, and remove
+`pruneStaleBranches: false`. Do not set repository-level `enabled: false`, which
+can close existing PRs and delete their branches.
+
+When resumed, the official [Mend Renovate App](https://github.com/apps/renovate)
+updates Go, Docker, and GitHub Actions. Install it for this repository and enable Dependency
 Updates and Automated PRs, with Silent mode off in the Mend portal.
 [`.github/renovate.json5`](.github/renovate.json5) schedules new PRs before
-09:00 JST on Mondays. Renovate squash-merges major/minor/patch updates after
-seven days from release, successful CI, and rebasing onto the current main.
-Digest-only updates require manual review. Set the package rule's `automerge`
-to `false` to stop automatic merging. No custom App, private key, or merge workflow is needed.
+09:00 JST on Mondays, with existing branch updates restricted to that schedule
+by `updateNotScheduled: false`. Renovate squash-merges major/minor/patch updates
+after seven days from release, successful CI, and rebasing onto the current main.
+Digest and pin updates require manual review and rebase only when they conflict.
+Set the version update rule's `automerge` to `false` to stop automatic merging. No custom App, private key, or merge workflow is needed.
 
 Go and Dockerfile updates also bump `VERSION` by one patch using Renovate's
 `bumpVersions`, so merging them runs the existing release workflow. Review
 compatibility changes against the version policy in `AGENTS.md` and adjust the
 release version if needed. Actions-only updates leave `VERSION` unchanged.
-This Renovate setup change itself does not change `VERSION` or the runtime.
+Renovate configuration validation runs only when its configuration or validation
+workflow changes. These settings do not change `VERSION` or the runtime.
