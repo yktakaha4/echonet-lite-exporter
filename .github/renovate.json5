@@ -60,9 +60,30 @@
           "bumpType": "patch"
         }
       ]
+    },
+    {
+      "description": "Rebase manually reviewed digest updates only when they conflict",
+      "matchUpdateTypes": [
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "rebaseWhen": "conflicted"
+    },
+    {
+      "description": "Temporarily pause all dependency updates while reducing Actions usage",
+      "matchPackageNames": [
+        "*"
+      ],
+      "enabled": false
     }
   ],
   "postUpdateOptions": [
     "gomodTidy"
-  ]
+  ],
+  "updateNotScheduled": false,
+  "pruneStaleBranches": false,
+  "vulnerabilityAlerts": {
+    "enabled": false
+  }
 }

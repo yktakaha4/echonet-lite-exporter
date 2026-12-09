@@ -2,6 +2,9 @@ name: Renovate configuration
 
 on:
   pull_request:
+    paths:
+      - .github/renovate.json5
+      - .github/workflows/renovate-config.yml
 
 permissions:
   contents: read
